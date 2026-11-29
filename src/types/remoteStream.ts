@@ -1,5 +1,34 @@
-export type ProgressiveStreamSourceType = 'local' | 'subsonic' | 'jellyfin'
+export type ProgressiveStreamSourceType =
+  | 'local'
+  | 'subsonic'
+  | 'jellyfin'
+  | 'network'
+  | 'apple_music'
+  | 'youtube_music'
 export type RemoteStreamSourceType = ProgressiveStreamSourceType
+
+export interface AppleMusicStreamVariant {
+  codec: 'alac' | 'ec-3' | 'aac' | string
+  format: 'hi-res-lossless' | 'lossless' | 'atmos' | 'standard' | string
+  sampleRate: number
+  bitDepth?: number
+  bitrate?: number
+  channels: number
+}
+
+export interface AppleMusicAuthResult {
+  authenticated: boolean
+  developerToken: string | null
+  mediaUserToken: string | null
+  error?: string
+}
+
+export interface YouTubeMusicAuthResult {
+  authenticated: boolean
+  sapisid?: string | null
+  oauthToken?: string | null
+  error?: string
+}
 
 export type RemoteLoadStage = 'downloading' | 'streaming' | 'complete' | 'failed'
 

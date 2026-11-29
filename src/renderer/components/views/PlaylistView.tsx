@@ -21,6 +21,7 @@ import { compareBaseLocaleText } from '../../utils/localeSort'
 import { getDetailHeaderCollapseDistance, resolveDetailHeaderCollapsed } from '../../utils/detailHeaderScroll'
 import { runViewTransition } from '../../utils/viewTransitions'
 import AlbumArtwork from '../library/AlbumArtwork'
+import type { TrackSourceType } from '../../../types/subsonic'
 import TrackList, { type TrackListSortKey, type TrackListSortState } from '../library/TrackList'
 import CreatePlaylistModal from '../playlists/CreatePlaylistModal'
 import DynamicPlaylistRuleEditor from '../playlists/DynamicPlaylistRuleEditor'
@@ -167,7 +168,7 @@ function compareNullableDuration(a: number | null | undefined, b: number | null 
 }
 
 function resolveEffectiveAddedAt(
-  track: { source_type: 'local' | 'subsonic' | 'jellyfin'; file_created_at: number | null; added_at: number }
+  track: { source_type: TrackSourceType; file_created_at: number | null; added_at: number }
 ): number {
   if (track.source_type === 'local' && typeof track.file_created_at === 'number' && Number.isFinite(track.file_created_at) && track.file_created_at > 0) {
     return track.file_created_at

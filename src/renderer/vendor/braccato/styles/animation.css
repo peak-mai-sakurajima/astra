@@ -1,0 +1,203 @@
+@property --lyrics-anim-speed {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 1;
+}
+
+@property --lyrics-anim-intensity {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 1;
+}
+
+.braccato-lyrics {
+  --lyrics-anim-speed: 1;
+  --lyrics-anim-intensity: 1;
+  --lyrics-inactive-alpha: 0.52;
+  --lyrics-inactive-scale: 0.95;
+  --lyrics-active-boost: 0;
+  --lyrics-glow-base: 0.8rem;
+  --lyrics-depth-blur: 0px;
+  --lyrics-wobble-amount: 1;
+  --lyrics-wave-amount: 1;
+  --lyrics-ease-scroll: cubic-bezier(0.86, 0, 0.2, 1);
+  --lyrics-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --lyrics-fade-in: 0.33s;
+  --lyrics-fade-out: 0.5s;
+  --lyrics-scale-time: 0.166s;
+}
+
+.braccato-lyrics[data-lyrics-animation] {
+  --blyrics-scale: calc(1 - (1 - var(--lyrics-inactive-scale)) * var(--lyrics-anim-intensity));
+  --blyrics-active-scale: calc(1 + var(--lyrics-active-boost) * var(--lyrics-anim-intensity));
+  --blyrics-scale-transition-duration: calc(var(--lyrics-scale-time) / var(--lyrics-anim-speed));
+  --blyrics-line-enter-transform-from: scale(var(--blyrics-scale));
+  --blyrics-line-enter-transform-to: scale(var(--blyrics-active-scale));
+  --blyrics-line-exit-transform-from: scale(var(--blyrics-active-scale));
+  --blyrics-line-exit-transform-to: scale(var(--blyrics-scale));
+  --blyrics-line-enter-easing: ease;
+  --blyrics-line-exit-easing: ease;
+  --blyrics-lyric-scroll-timing-function: var(--lyrics-ease-scroll);
+  --blyrics-lyric-highlight-fade-in-duration: calc(var(--lyrics-fade-in) / var(--lyrics-anim-speed));
+  --blyrics-lyric-highlight-fade-out-duration: calc(var(--lyrics-fade-out) / var(--lyrics-anim-speed));
+  --blyrics-lyric-highlight-fade-in-easing: ease;
+  --blyrics-lyric-highlight-fade-out-easing: ease;
+  --blyrics-highlight-swipe-easing: linear;
+  --blyrics-highlight-glow-easing: ease;
+  --blyrics-word-wobble-easing: ease;
+  --blyrics-word-wobble-peak-easing: ease-in-out;
+  --blyrics-word-wobble-end-easing: ease-out;
+  --blyrics-letter-wave-rise-easing: ease-in-out;
+  --blyrics-letter-wave-fall-easing: ease-out;
+  --blyrics-wobble-duration: calc(1s / var(--lyrics-anim-speed));
+  --blyrics-letter-wave-duration: calc(0.9s / var(--lyrics-anim-speed));
+  --blyrics-highlight-glow-radius-from: calc(var(--lyrics-glow-base) * var(--lyrics-anim-intensity));
+  --blyrics-highlight-glow-radius-to: 0px;
+  --blyrics-highlight-glow-min-duration: calc(1.2s / var(--lyrics-anim-speed));
+  --blyrics-word-wobble-transform-peak: translateX(calc(0.05em * var(--lyrics-wobble-amount) * var(--lyrics-anim-intensity))) scaleX(calc(1 + 0.025 * var(--lyrics-wobble-amount) * var(--lyrics-anim-intensity)));
+  --blyrics-letter-wave-transform: translateY(calc(-0.05em * var(--lyrics-wave-amount) * var(--lyrics-anim-intensity)));
+  --blyrics-letter-wave-settle: translateY(calc(-0.02em * var(--lyrics-wave-amount) * var(--lyrics-anim-intensity)));
+  --blyrics-letter-wave-emphasis-scale: calc(1 + 0.11 * var(--lyrics-wave-amount) * var(--lyrics-anim-intensity));
+}
+
+.braccato-lyrics[data-lyrics-animation] .braccato-lyrics-mount .blyrics-container {
+  --blyrics-lyric-inactive-color: rgba(255, 255, 255, clamp(0.3, calc(var(--lyrics-inactive-alpha) + (1 - var(--lyrics-anim-intensity)) * 0.18), 0.8));
+}
+
+.braccato-lyrics[data-lyrics-animation="fluid"] {
+  --lyrics-inactive-alpha: 0.48;
+  --lyrics-inactive-scale: 0.94;
+  --lyrics-ease-scroll: cubic-bezier(0.22, 1, 0.36, 1);
+  --lyrics-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --lyrics-fade-in: 0.38s;
+  --lyrics-fade-out: 0.56s;
+  --lyrics-scale-time: 0.36s;
+  --lyrics-glow-base: 0.75rem;
+  --lyrics-wobble-amount: 0.6;
+}
+
+.braccato-lyrics[data-lyrics-animation="focus"] {
+  --lyrics-inactive-alpha: 0.44;
+  --lyrics-inactive-scale: 0.95;
+  --lyrics-ease-scroll: cubic-bezier(0.25, 1, 0.5, 1);
+  --lyrics-ease-out: cubic-bezier(0.25, 1, 0.5, 1);
+  --lyrics-fade-in: 0.33s;
+  --lyrics-fade-out: 0.5s;
+  --lyrics-scale-time: 0.32s;
+  --lyrics-glow-base: 0.65rem;
+  --lyrics-wobble-amount: 0.5;
+  --lyrics-wave-amount: 0.75;
+}
+
+.braccato-lyrics[data-lyrics-animation="karaoke"] {
+  --lyrics-inactive-alpha: 0.4;
+  --lyrics-inactive-scale: 0.98;
+  --lyrics-ease-scroll: cubic-bezier(0.86, 0, 0.2, 1);
+  --lyrics-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --lyrics-fade-in: 0.28s;
+  --lyrics-fade-out: 0.44s;
+  --lyrics-scale-time: 0.24s;
+  --lyrics-glow-base: 0.95rem;
+  --lyrics-wobble-amount: 0.2;
+  --lyrics-wave-amount: 0.6;
+}
+
+.braccato-lyrics[data-lyrics-animation="cinema"] {
+  --lyrics-inactive-alpha: 0.34;
+  --lyrics-inactive-scale: 0.9;
+  --lyrics-active-boost: 0.04;
+  --lyrics-ease-scroll: cubic-bezier(0.16, 1, 0.3, 1);
+  --lyrics-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --lyrics-fade-in: 0.44s;
+  --lyrics-fade-out: 0.64s;
+  --lyrics-scale-time: 0.46s;
+  --lyrics-glow-base: 0.9rem;
+  --lyrics-wobble-amount: 0.45;
+  --lyrics-wave-amount: 0.65;
+}
+
+.braccato-lyrics[data-lyrics-animation="minimal"] {
+  --lyrics-inactive-alpha: 0.5;
+  --lyrics-inactive-scale: 1;
+  --lyrics-ease-scroll: cubic-bezier(0.22, 1, 0.36, 1);
+  --lyrics-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --lyrics-fade-in: 0.3s;
+  --lyrics-fade-out: 0.45s;
+  --lyrics-scale-time: 0.25s;
+  --lyrics-glow-base: 0px;
+  --lyrics-wobble-amount: 0;
+  --lyrics-wave-amount: 0;
+}
+
+/* Depth attenuation driven by data-depth-blur without multi-line filter blur rasterization thrashing or compositor box clipping. */
+.braccato-lyrics:is([data-lyrics-animation="fluid"], [data-lyrics-animation="focus"], [data-lyrics-animation="cinema"])[data-lyrics-motion="full"] .braccato-lyrics-mount .blyrics-container > .blyrics--line {
+  transition: opacity calc(0.4s / var(--lyrics-anim-speed)) var(--lyrics-ease-out);
+}
+
+.braccato-lyrics:is([data-lyrics-animation="fluid"], [data-lyrics-animation="focus"], [data-lyrics-animation="cinema"])[data-lyrics-motion="full"] .braccato-lyrics-mount .blyrics-container > .blyrics--line[data-depth-blur="2"] {
+  opacity: 0.82;
+}
+
+.braccato-lyrics:is([data-lyrics-animation="fluid"], [data-lyrics-animation="focus"], [data-lyrics-animation="cinema"])[data-lyrics-motion="full"] .braccato-lyrics-mount .blyrics-container > .blyrics--line[data-depth-blur="3"] {
+  opacity: 0.68;
+}
+
+.braccato-lyrics:is([data-lyrics-animation="fluid"], [data-lyrics-animation="focus"], [data-lyrics-animation="cinema"])[data-lyrics-motion="full"] .braccato-lyrics-mount .blyrics-container > .blyrics--line[data-depth-blur="4"] {
+  opacity: 0.55;
+}
+
+.braccato-lyrics:is([data-lyrics-animation="fluid"], [data-lyrics-animation="focus"], [data-lyrics-animation="cinema"])[data-lyrics-motion="full"] .braccato-lyrics-mount .blyrics-container > .blyrics--line[data-depth-blur="5"] {
+  opacity: 0.42;
+}
+
+.braccato-lyrics:is([data-lyrics-animation="fluid"], [data-lyrics-animation="focus"], [data-lyrics-animation="cinema"])[data-lyrics-motion="full"] .braccato-lyrics-mount .blyrics-container > .blyrics--line.blyrics--active {
+  opacity: 1;
+}
+
+.braccato-lyrics[data-lyrics-motion="reduced"],
+.braccato-lyrics[data-lyrics-motion="static"] {
+  --lyrics-inactive-scale: 1;
+  --lyrics-active-boost: 0;
+  --lyrics-wobble-amount: 0;
+  --lyrics-wave-amount: 0;
+  --lyrics-depth-blur: 0px;
+  --lyrics-glow-base: 0.5rem;
+  --lyrics-scale-time: 0.12s;
+  --lyrics-fade-in: 0.16s;
+  --lyrics-fade-out: 0.2s;
+  --lyrics-ease-scroll: ease-out;
+  --blyrics-animate-line-scale: 0;
+  --blyrics-animate-word-wobble: 0;
+  --blyrics-animate-instrumental: 0;
+  --blyrics-animate-decoration-entry: 0;
+}
+
+.braccato-lyrics[data-lyrics-motion="reduced"] .braccato-thread-canvas,
+.braccato-lyrics[data-lyrics-motion="static"] .braccato-thread-canvas {
+  display: none;
+}
+
+.braccato-lyrics[data-lyrics-motion="static"] {
+  --lyrics-glow-base: 0px;
+  --blyrics-animate-highlight-swipe: 0;
+  --blyrics-animate-highlight-glow: 0;
+  --blyrics-animate-highlight-fade: 0;
+}
+
+.braccato-lyrics[data-lyrics-motion="static"] .blyrics-word-highlight {
+  display: none !important;
+}
+
+.braccato-lyrics[data-lyrics-motion="static"] .braccato-lyrics-mount .blyrics--line.blyrics--active .blyrics--word,
+.braccato-lyrics[data-lyrics-motion="static"] .braccato-lyrics-mount .blyrics--line.blyrics--active .blyrics--letter {
+  color: var(--blyrics-lyric-active-color, #ffffff) !important;
+}
+
+.braccato-lyrics[data-lyrics-motion="static"] .braccato-lyrics-mount .blyrics--line {
+  transition: none !important;
+}
+
+.braccato-lyrics[data-lyrics-animation="karaoke"] .braccato-lyrics-mount .blyrics--line.blyrics--active .blyrics--romanized,
+.braccato-lyrics[data-lyrics-animation="cinema"] .braccato-lyrics-mount .blyrics--line.blyrics--active .blyrics--romanized {
+  color: var(--blyrics-lyric-active-color, #ffffff) !important;
+}

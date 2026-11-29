@@ -66,11 +66,16 @@ import type {
     HrtfProfileSummary,
 } from '../types/hrtfProfiles'
 import type {
+    LyricsEnrichRequest,
+    LyricsEnrichResponse,
     LyricsFormat,
     LyricsManualClearResult,
     LyricsManualImportResult,
     LyricsLookupResult,
     LyricsOffsetSetResult,
+    LyricsSourceCandidate,
+    LyricsSourceId,
+    LyricsSourceReport,
     LyricsStatus,
     LyricsTrackOverride,
     LyricsTrackQuery
@@ -227,7 +232,7 @@ type LocalAudioPcmDecodeResponse = LocalAudioPcmDecodeResult | LocalPcmDecodeLim
 
 declare global {
     interface Window {
-        // §22 Commit 1 — Parallax loopback (Windows-only WASAPI). See preload/index.ts for
+        // §22 Commit 1 - Parallax loopback (Windows-only WASAPI). See preload/index.ts for
         // shape; null when the native module didn't load or platform isn't supported.
         parallaxLoopbackAPI: {
             isSupported(): { supported: boolean; reason?: string }
@@ -542,6 +547,11 @@ declare global {
             }
             lyrics: {
                 getStatus: () => Promise<LyricsStatus>
+                getSourcePriority: () => Promise<LyricsSourceId[]>
+                setSourcePriority: (priority: LyricsSourceId[]) => Promise<LyricsStatus>
+                discoverSources: (query: LyricsTrackQuery) => Promise<LyricsSourceCandidate[]>
+                discoverSourceReports: (query: LyricsTrackQuery) => Promise<LyricsSourceReport[]>
+                enrich: (request: LyricsEnrichRequest) => Promise<LyricsEnrichResponse>
                 setEnabled: (enabled: boolean) => Promise<LyricsStatus>
                 setLrclibBaseUrl: (baseUrl: string) => Promise<LyricsStatus>
                 getForTrack: (query: LyricsTrackQuery) => Promise<LyricsLookupResult>
@@ -717,6 +727,39 @@ declare global {
                 expectedChannels?: number | null
             ) => Promise<RemoteStreamInfo>
             cancelRemoteStream: (sessionId: number) => Promise<void>
+            appleMusicAuth: (params: { scriptText?: string; cookieHeader?: string; token?: string; disconnect?: boolean }) => Promise<any>
+            appleMusicStatus: () => Promise<any>
+            appleMusicDisconnect: () => Promise<any>
+            appleMusicLoginWindow: () => Promise<any>
+            appleMusicMatch: (track: { isrc?: string | null; title?: string | null; artist?: string | null }) => Promise<any>
+            appleMusicSelectStream: (params: { tier?: string; audioTraits: string[]; preferAtmos?: boolean }) => Promise<any>
+            appleMusicTransformInit: (rawInitBuf: Uint8Array) => Promise<Uint8Array>
+            searchAppleMusic: (query: string) => Promise<{ songs: any[]; albums: any[]; artists: any[] }>
+            lookupAppleMusicSong: (songId: string) => Promise<any>
+            youtubeMusicAuth: (params: { sapisid?: string; cookieHeader?: string; accessToken?: string; refreshToken?: string; disconnect?: boolean }) => Promise<any>
+            youtubeMusicStatus: () => Promise<any>
+            youtubeMusicDisconnect: () => Promise<any>
+            getYouTubeMusicFeed: (params?: { mood?: string }) => Promise<{
+              shelves: Array<{
+                title: string
+                strapline?: string
+                items: Array<{
+                  videoId: string
+                  title: string
+                  artist: string
+                  album?: string
+                  thumbnailUrl: string
+                }>
+              }>
+              categories: string[]
+            }>
+            searchYouTubeMusic: (query: string) => Promise<any[]>
+            searchYouTubeMusicCatalog: (query: string) => Promise<{ songs: any[]; albums: any[]; artists: any[] }>
+            getYouTubeMusicPlaylist: (playlistId: string) => Promise<any[]>
+            getYouTubeMusicRadio: (videoId: string, seedTitle?: string, seedArtist?: string) => Promise<any[]>
+            resolveYouTubeAudioUrl: (videoId: string) => Promise<string | null>
+            scrobbleYouTubeMusic: (videoId: string, currentTime: number, duration?: number) => Promise<boolean>
+            resolveStreamUrl: (filePath: string) => Promise<string>
             getReplayGainScanEnabled: () => Promise<boolean>
             setReplayGainScanEnabled: (enabled: boolean) => Promise<boolean>
             onRemoteLoadProgress: (callback: (progress: RemoteAudioLoadProgress) => void) => () => void

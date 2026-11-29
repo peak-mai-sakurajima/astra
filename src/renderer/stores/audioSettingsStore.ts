@@ -964,19 +964,23 @@ export const useAudioSettingsStore = create<AudioSettingsStore>((set, get) => {
     profiles: Record<string, DelayCompensationProfile>,
     inputBaselinesByKey: Record<string, InputDelayBaseline>
   ) => {
-    localStorage.setItem(DELAY_PROFILE_STORAGE_KEY_V2, JSON.stringify({
-      version: 2,
-      profiles,
-      inputBaselinesByKey
-    }))
-    localStorage.removeItem(DELAY_PROFILE_STORAGE_KEY_V1)
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(DELAY_PROFILE_STORAGE_KEY_V2, JSON.stringify({
+        version: 2,
+        profiles,
+        inputBaselinesByKey
+      }))
+      localStorage.removeItem(DELAY_PROFILE_STORAGE_KEY_V1)
+    }
   }
 
   const persistSpeakerProfiles = (profiles: Record<string, DeviceSpeakerProfile>): void => {
-    localStorage.setItem(SPEAKER_PROFILES_STORAGE_KEY, JSON.stringify({
-      version: 1,
-      profiles,
-    }))
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(SPEAKER_PROFILES_STORAGE_KEY, JSON.stringify({
+        version: 1,
+        profiles,
+      }))
+    }
   }
 
   const syncSpeakerProfileForActiveDevice = async (): Promise<void> => {
@@ -1163,7 +1167,9 @@ export const useAudioSettingsStore = create<AudioSettingsStore>((set, get) => {
     presetId: SpatialLayoutPresetId,
     customSpeakers: VirtualSpeaker[] | null
   ): void => {
-    localStorage.setItem(SPATIAL_LAYOUT_STORAGE_KEY, JSON.stringify({ presetId, customSpeakers }))
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(SPATIAL_LAYOUT_STORAGE_KEY, JSON.stringify({ presetId, customSpeakers }))
+    }
   }
 
   audioEngine.on('spatialStatusChange', (status) => {
@@ -1619,7 +1625,9 @@ export const useAudioSettingsStore = create<AudioSettingsStore>((set, get) => {
     setSpatialMode: async (mode: SpatialMode) => {
       const normalized = normalizeSpatialMode(mode)
       set({ spatialMode: normalized })
-      localStorage.setItem(SPATIAL_MODE_STORAGE_KEY, normalized)
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(SPATIAL_MODE_STORAGE_KEY, normalized)
+      }
       if (normalized === 'binaural') {
         const state = get()
         await audioEngine.setVirtualSpeakers(

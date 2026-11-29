@@ -1,6 +1,7 @@
 import { createMonoSampleQueue, createStereoSampleQueue, createMultichannelSampleQueue, createMiniSampleQueue } from './visualizerSampleQueue'
 import type { PlaybackState, EQBand, Track } from '../types/audio'
-import type { RemoteStreamChunk, RemoteStreamEvent, RemoteStreamInfo } from '../../types/remoteStream'
+import { SlowedReverbProcessor, type SlowedReverbSettings } from './SlowedReverbProcessor'
+import type { ProgressiveStreamSourceType, RemoteStreamChunk, RemoteStreamEvent, RemoteStreamInfo } from '../../types/remoteStream'
 import type {
   ParallaxAudioChunk,
   ParallaxNormalizationMode,
@@ -399,7 +400,7 @@ interface ProgressiveNormalizationAccumulator {
 interface RemoteStreamRuntimeState {
   sessionId: number
   path: string
-  sourceType: 'local' | 'subsonic' | 'jellyfin'
+  sourceType: ProgressiveStreamSourceType
   track: Track
   sampleRate: number
   channels: number
@@ -428,7 +429,7 @@ interface ParallaxSinkRuntimeState {
   normalizationMode: GainApplicationMode
   currentFrame: number
   // Wall time (performance.timeOrigin + performance.now() domain, ms) at which the worklet's
-  // currentFrame was reported — derived by mapping the worklet's contextTime through our own
+  // currentFrame was reported - derived by mapping the worklet's contextTime through our own
   // AudioContext.currentTime at receipt. Lets the renderer compute drift at the report's actual
   // instant instead of the next 1 Hz tick. 0 until the first position message arrives.
   currentFrameAtWallMs: number
@@ -547,6 +548,8 @@ export class AudioEngine {
   private requestedEQBands: EQBand[] = []
   private requestedEQPreampDb: number = 0
   private requestedEQEnabled: boolean = false
+  private slowedReverbProcessor: SlowedReverbProcessor | null = null
+  private requestedSlowedReverbSettings: Partial<SlowedReverbSettings> | null = null
 
   // Latest audio data from worklet (for visualizers)
   private latestLeftChannel: Float32Array = new Float32Array(0)
@@ -582,6 +585,10 @@ export class AudioEngine {
   private lastPrebufferLoadTimings: AudioLoadTimings | null = null
   private startTime: number = 0
   private pauseTime: number = 0
+  private hasPlaybackAnchor: boolean = false
+  private playbackAnchorMediaTime: number = 0
+  private playbackAnchorContextTime: number = 0
+  private playbackAnchorRate: number = 1.0
   private _playbackState: PlaybackState = 'stopped'
   private _volume: number = 0.7
   private _isMuted: boolean = false
@@ -696,13 +703,13 @@ export class AudioEngine {
   private parallaxHostPublishGeneration = 0
   // §21 Gapless sink handoff (host side). The next-buffer publish loop streams the WHOLE next track
   // (captured by reference) and must survive the gapless swap that makes that buffer the current
-  // one — so it can't share the integer generation a fresh pre-announce would bump. Each loop holds
+  // one - so it can't share the integer generation a fresh pre-announce would bump. Each loop holds
   // a unique token in this set; `parallaxPendingNextPublishToken` marks the not-yet-promoted loop a
   // new pre-announce / cancel may supersede. `promoteParallaxHostNextPublish` detaches the pending
   // token so the loop keeps running as the current stream.
   private readonly parallaxNextPublishTokens = new Set<symbol>()
   private parallaxPendingNextPublishToken: symbol | null = null
-  // Parallax trim test tone (a synced metronome) — fully separate from track playback so it never
+  // Parallax trim test tone (a synced metronome) - fully separate from track playback so it never
   // touches _playbackState / gapless / now-playing. It rides the same host-stream sync path.
   private testToneBuffer: AudioBuffer | null = null
   private testToneSourceNode: AudioBufferSourceNode | null = null
@@ -714,13 +721,40 @@ export class AudioEngine {
   // median-filtered to a stable un-quantized output-latency estimate.
   private parallaxTimestampLatencySamples: number[] = []
   private readonly parallaxTimestampLatencyWindow = 31
-  // §14.1.1 — per-sink manual trim. Positive = emit earlier. Flows into
+  // §14.1.1 - per-sink manual trim. Positive = emit earlier. Flows into
   // `getParallaxEndpointLatencyMs()` so all three scheduling sites + the drift loop + the predictor
   // snap target see it on the next tick. Pushed by the host via `sink-trim-update` events.
   private parallaxSinkAdvanceMs = 0
 
   // Track change callbacks (for visualizer reset)
   private trackChangeCallbacks: (() => void)[] = []
+  private hasScrobbledCurrentYouTubeTrack = false
+
+  private checkAndEmitYouTubeScrobble(currentTimeSeconds: number): void {
+    if (this.hasScrobbledCurrentYouTubeTrack) return
+    if (Number.isFinite(currentTimeSeconds) && currentTimeSeconds >= 30) {
+      const trackPath = this.currentBufferTrackPath || this.remoteStreamState?.path
+      const isYtmSource = this.remoteStreamState?.sourceType === 'youtube_music'
+      if (
+        isYtmSource ||
+        (trackPath &&
+          (trackPath.startsWith('youtube_music://') ||
+            trackPath.startsWith('ytm-') ||
+            trackPath.includes('youtube.com') ||
+            trackPath.includes('youtu.be')))
+      ) {
+        this.hasScrobbledCurrentYouTubeTrack = true
+        let videoId = (trackPath || '').replace(/^youtube_music:\/\/+/, '').replace(/^ytm-/, '').split('?')[0].split('&')[0]
+        if (trackPath && trackPath.includes('v=')) {
+          const match = trackPath.match(/[?&]v=([a-zA-Z0-9_-]{11})/)
+          if (match) videoId = match[1]
+        }
+        const cleanMatch = videoId.match(/([a-zA-Z0-9_-]{11})/)
+        if (cleanMatch) videoId = cleanMatch[1]
+        void window.electronAPI?.scrobbleYouTubeMusic?.(videoId, currentTimeSeconds, this.duration)
+      }
+    }
+  }
 
   constructor() {
     // Lazy init AudioContext on first user interaction
@@ -1455,6 +1489,7 @@ export class AudioEngine {
           }
         }
         this.emit('timeUpdate', event.currentTime)
+        this.checkAndEmitYouTubeScrobble(event.currentTime)
         if (this.isProcessedExclusiveMode()) {
           const now = performance.now()
           if (now - this.lastNativeProcessingStatusRefreshAt >= 250) {
@@ -1696,17 +1731,18 @@ export class AudioEngine {
     const releasedSource = this.sourceNode
     releasedSource.onended = () => this.handleStandardSourceEnded(releasedSource)
     const startAt = ctx.currentTime
-    this.startTime = startAt - offset
+    this.setPlaybackAnchor(offset, startAt, this.getEffectivePlaybackRate())
     this.pauseTime = offset
     this.schedulePlaybackFade(1, startAt, 0)
+    this.applyPlaybackRateToSource(this.sourceNode)
     this.sourceNode.start(startAt, offset)
     if (this.nextBuffer) this.scheduleGaplessTransition()
     return true
   }
 
-  // Phase 2A — produce one host-emit-anchor's worth of state, derived from the live
+  // Phase 2A - produce one host-emit-anchor's worth of state, derived from the live
   // `getOutputTimestamp()`. Returns null when there's no active host playback (no audioBuffer,
-  // suspended/stopped context, source not started) — the store ignores nulls and waits for the
+  // suspended/stopped context, source not started) - the store ignores nulls and waits for the
   // next tick. The anchor lives entirely in the output clock domain: `sourceFrameAtHostOutput` is
   // the frame the host's speaker is emitting at `hostWallTimeMs`, computed as
   // `(ts.contextTime − this.startTime) * buffer.sampleRate`. `this.startTime` is already set in
@@ -1728,7 +1764,7 @@ export class AudioEngine {
     const snapshot = this.getContextClockSnapshot(ctx)
     if (!Number.isFinite(snapshot.contextTime) || !Number.isFinite(snapshot.performanceTime)) return null
     // Before the source has started (startTime in the future relative to current OUTPUT time),
-    // there is nothing at the speaker yet — drop the anchor and let the next tick try.
+    // there is nothing at the speaker yet - drop the anchor and let the next tick try.
     if (snapshot.contextTime <= this.startTime) return null
 
     const sourceFrameAtHostOutput = (snapshot.contextTime - this.startTime) * buffer.sampleRate
@@ -1861,6 +1897,7 @@ export class AudioEngine {
 
   async loadTrackFromPath(track: Track, options: AudioLoadDataOptions = {}): Promise<NativeAudioTrackLoadResult> {
     const loadOperation = this.beginLoadOperation()
+    this.hasScrobbledCurrentYouTubeTrack = false
     this.nativeCurrentPlaybackSequence = null
     this.replaceRetainedNativeLoadSuppression()
     this.lastLoadTimings = null
@@ -2022,7 +2059,7 @@ export class AudioEngine {
 
   /**
    * True when the binaural spatial stage is live in the graph. Requires the
-   * worklet to be fully ready — a failed/unsupported renderer leaves the
+   * worklet to be fully ready - a failed/unsupported renderer leaves the
    * routing exactly as it was (Direct mode).
    */
   private isBinauralActive(): boolean {
@@ -2171,6 +2208,8 @@ export class AudioEngine {
       this.eqDisplayAnalyserNode,
       this.eqAnalysisTapSinkNode,
       this.gainNode,
+      this.slowedReverbProcessor?.inputNode ?? null,
+      this.slowedReverbProcessor?.outputNode ?? null,
       this.fadeGainNode,
       this.programDuckGainNode,
     ]
@@ -2225,7 +2264,7 @@ export class AudioEngine {
       : this.sourceSpeakerRoutingMap
     // The binaural render bus is ordered by the virtual speaker list, which
     // for height layouts (5.1.2) is not the standard layout for its channel
-    // count — routing must see the explicit ids.
+    // count - routing must see the explicit ids.
     const outputChannelIds = binauralActive
       ? this.getVirtualSpeakerChannelIds()
       : this.getDirectSpeakerChannelIds()
@@ -2760,13 +2799,26 @@ export class AudioEngine {
     try { this.gainNode.disconnect() } catch { /* ignore */ }
     try { this.fadeGainNode?.disconnect() } catch { /* ignore */ }
 
-    if (this.fadeGainNode && this.programDuckGainNode) {
-      this.gainNode.connect(this.fadeGainNode)
-      this.fadeGainNode.connect(this.programDuckGainNode)
-    } else if (this.programDuckGainNode) {
-      this.gainNode.connect(this.programDuckGainNode)
+    if (this.slowedReverbProcessor) {
+      try { this.slowedReverbProcessor.outputNode.disconnect() } catch { /* ignore */ }
+      this.gainNode.connect(this.slowedReverbProcessor.inputNode)
+      if (this.fadeGainNode && this.programDuckGainNode) {
+        this.slowedReverbProcessor.outputNode.connect(this.fadeGainNode)
+        this.fadeGainNode.connect(this.programDuckGainNode)
+      } else if (this.programDuckGainNode) {
+        this.slowedReverbProcessor.outputNode.connect(this.programDuckGainNode)
+      } else {
+        this.slowedReverbProcessor.outputNode.connect(this.context.destination)
+      }
     } else {
-      this.gainNode.connect(this.context.destination)
+      if (this.fadeGainNode && this.programDuckGainNode) {
+        this.gainNode.connect(this.fadeGainNode)
+        this.fadeGainNode.connect(this.programDuckGainNode)
+      } else if (this.programDuckGainNode) {
+        this.gainNode.connect(this.programDuckGainNode)
+      } else {
+        this.gainNode.connect(this.context.destination)
+      }
     }
     this.rebuildHardwareOutputRouting()
 
@@ -2967,6 +3019,18 @@ export class AudioEngine {
       }
     })
 
+    const initialRate = this.getEffectivePlaybackRate()
+    if (initialRate !== 1.0) {
+      try {
+        node.port.postMessage({
+          type: 'set-playback-rate',
+          playbackRate: initialRate
+        })
+      } catch {
+        // Ignore message port errors
+      }
+    }
+
     node.port.onmessage = (event: MessageEvent) => {
       if (node !== this.remoteStreamNode) {
         return
@@ -2981,6 +3045,7 @@ export class AudioEngine {
           : this.remoteStreamState.currentFrame
         this.reportLocalProgressiveStreamPosition(this.remoteStreamState)
         this.emit('timeUpdate', this.currentTime)
+        this.checkAndEmitYouTubeScrobble(this.currentTime)
       }
 
       if (payload.type === 'ended' && this.remoteStreamState) {
@@ -3054,7 +3119,7 @@ export class AudioEngine {
         // ctxNow and payload.contextTime are the same audio clock viewed from two threads, so
         // (ctxNow − payload.contextTime) is approximately the IPC delay since the message was
         // posted. Subtracting that from perf.now()-at-receipt yields the wall time at the send
-        // instant — i.e. the wall time the worklet's currentFrame was actually at `frame`.
+        // instant - i.e. the wall time the worklet's currentFrame was actually at `frame`.
         const ctxNow = this.context?.currentTime ?? 0
         const ctxSent = Number(payload.contextTime)
         const elapsedSec = Number.isFinite(ctxSent) ? Math.max(0, ctxNow - ctxSent) : 0
@@ -3375,6 +3440,7 @@ export class AudioEngine {
     }
 
     const loadOperation = this.beginLoadOperation()
+    this.hasScrobbledCurrentYouTubeTrack = false
     await this.initContext()
     this.assertCurrentLoadOperation(loadOperation)
     if (!this.context || !this.workletLoaded) {
@@ -3473,7 +3539,9 @@ export class AudioEngine {
 
     this.applyChannelRoutingPreferences(info.channels)
     this.applyAnalysisRoutingPreferences(info.channels)
-    this.emit('durationChange', this.remoteStreamState.durationSeconds)
+    if (this.remoteStreamState) {
+      this.emit('durationChange', this.remoteStreamState.durationSeconds)
+    }
 
     if (sourceType === 'local') {
       this.normalizationApproximate = false
@@ -3505,7 +3573,9 @@ export class AudioEngine {
     if (info.initialChunk) {
       this.handleRemoteStreamChunk(info.initialChunk)
     }
-    this.reportLocalProgressiveStreamPosition(this.remoteStreamState, true)
+    if (this.remoteStreamState) {
+      this.reportLocalProgressiveStreamPosition(this.remoteStreamState, true)
+    }
 
     this.assertCurrentLoadOperation(loadOperation)
     return info
@@ -3648,7 +3718,7 @@ export class AudioEngine {
     playbackRatePpm: number = 0
   ): void {
     if (!this.context) return
-    // Paused timelines don't carry an emit deadline — `startHostTimeMs` is just "the wall instant
+    // Paused timelines don't carry an emit deadline - `startHostTimeMs` is just "the wall instant
     // the host stopped." There's nothing to align acoustically, so skip auto-comp and the
     // fail-loud guard (which would otherwise warn on every pause) and let the worklet just park
     // the cursor at startFrame and stay paused. Same for any non-playing state.
@@ -3827,7 +3897,7 @@ export class AudioEngine {
     })
   }
 
-  // Boundary crossed — swap the staged node into the active slot. The acoustic crossover already
+  // Boundary crossed - swap the staged node into the active slot. The acoustic crossover already
   // happened via the scheduled start; this is the bookkeeping swap + master-normalization switch.
   promoteParallaxNextSink(): boolean {
     if (!this.parallaxNextSinkNode || !this.parallaxNextSinkState) return false
@@ -3839,7 +3909,7 @@ export class AudioEngine {
     this.parallaxNextSinkState = null
     this.currentBufferTrackPath = `parallax:${this.parallaxSinkState.streamId}`
     // Shared master normalization gain now follows the promoted track (per-track gain can't apply to
-    // two concurrent streams — see applyParallaxSinkNormalization).
+    // two concurrent streams - see applyParallaxSinkNormalization).
     this.applyParallaxSinkNormalization()
     this._playbackState = 'playing'
     this.emit('durationChange', this.parallaxSinkState.durationSeconds)
@@ -3943,7 +4013,7 @@ export class AudioEngine {
 
     // Acoustic-timeline scheduling on the host endpoint. The host is the timeline owner and its
     // wall clock IS the host clock, so target sink-wall = target host-wall = startHostTimeMs.
-    // Subtract our own output latency so the host's *speaker* — not the DAC write — emits at the
+    // Subtract our own output latency so the host's *speaker* - not the DAC write - emits at the
     // target wall instant. Symmetric with the sink (each endpoint compensates its own latency); the
     // per-device latency difference cancels and both speakers emit startFrame at the same wall
     // instant. We clamp Math.max(ctx.currentTime, …) here because sourceNode.start with a past
@@ -3967,15 +4037,16 @@ export class AudioEngine {
     this.connectSourceToAnalysisTap(this.sourceNode, this.audioBuffer.numberOfChannels)
     const parallaxSource = this.sourceNode
     parallaxSource.onended = () => this.handleStandardSourceEnded(parallaxSource)
-    this.startTime = startAtContextTime - offset
+    this.setPlaybackAnchor(offset, startAtContextTime, this.getEffectivePlaybackRate())
     this.pauseTime = offset
     // A pause fade leaves fadeGainNode at 0 and only play() restores it, which this parallax
-    // path bypasses — fade back in, anchored at the scheduled start so the ramp tracks the
+    // path bypasses - fade back in, anchored at the scheduled start so the ramp tracks the
     // source onset. When the gain is already at unity (seek while playing), leave the schedule
     // untouched so the skip-declick dip from stopSource() above is not cancelled mid-dip.
     if (this.fadeGainNode && this.fadeGainNode.gain.value < 0.999) {
       this.schedulePlaybackFade(1, startAtContextTime, 0)
     }
+    this.applyPlaybackRateToSource(this.sourceNode)
     this.sourceNode.start(startAtContextTime, offset)
     this._playbackState = 'playing'
     this.emit('stateChange', this._playbackState)
@@ -4092,7 +4163,7 @@ export class AudioEngine {
     }
   }
 
-  // §21. Boundary crossed — detach the pending-next loop so it continues streaming the (now current)
+  // §21. Boundary crossed - detach the pending-next loop so it continues streaming the (now current)
   // track and a subsequent pre-announce can't cancel it. The loop ends naturally at end-of-buffer.
   promoteParallaxHostNextPublish(): void {
     this.parallaxPendingNextPublishToken = null
@@ -4887,7 +4958,7 @@ export class AudioEngine {
   async setSpatialMode(mode: SpatialMode): Promise<void> {
     this.stopSpeakerTestTone()
     this.spatialMode = mode === 'binaural' ? 'binaural' : 'off'
-    if (this.isNativeExclusiveMode()) {
+    if (this.isNativeExclusiveMode() || typeof AudioContext === 'undefined') {
       return
     }
 
@@ -4913,7 +4984,7 @@ export class AudioEngine {
 
   /**
    * Updates virtual speaker positions. Same-width updates (drags) only push
-   * new angles to the worklet — the renderer fades filters internally, no
+   * new angles to the worklet - the renderer fades filters internally, no
    * graph rebuild. Width changes (preset switches) rewire the render bus.
    */
   async setVirtualSpeakers(speakers: VirtualSpeaker[]): Promise<void> {
@@ -4946,6 +5017,9 @@ export class AudioEngine {
   }
 
   private async initContext(options: { sampleRate?: number; allowSampleRateMismatch?: boolean } = {}): Promise<void> {
+    if (typeof AudioContext === 'undefined') {
+      return
+    }
     if (!this.context) {
       const requestedSampleRate = Number.isFinite(options.sampleRate) && Number(options.sampleRate) > 0
         ? Math.max(8_000, Math.round(Number(options.sampleRate)))
@@ -5032,6 +5106,11 @@ export class AudioEngine {
       if (this.workletNode && this.analysisNormalizationGainNode && this.analysisDelayNode) {
         this.analysisTapSinkNode = this.context.createGain()
         this.analysisTapSinkNode.gain.value = 0
+      }
+
+      if (this.requestedSlowedReverbSettings && !this.slowedReverbProcessor) {
+        this.slowedReverbProcessor = new SlowedReverbProcessor(this.context)
+        this.slowedReverbProcessor.updateSettings(this.requestedSlowedReverbSettings)
       }
 
       this.rebuildStandardAnalysisGraphRouting()
@@ -5578,7 +5657,86 @@ export class AudioEngine {
     }
     if (!this.context || this._playbackState === 'stopped' || this._playbackState === 'loading') return 0
     if (this._playbackState === 'paused') return this.pauseTime
-    return Math.max(0, this.context.currentTime - this.startTime - this.getAdaptiveUpmixLatencySeconds())
+    if (!this.hasPlaybackAnchor && this.startTime !== 0) {
+      return Math.max(0, this.context.currentTime - this.startTime - this.getAdaptiveUpmixLatencySeconds())
+    }
+    const rate = this.playbackAnchorRate > 0 ? this.playbackAnchorRate : 1.0
+    const rawMedia = this.playbackAnchorMediaTime + Math.max(0, this.context.currentTime - this.playbackAnchorContextTime) * rate
+    const compensated = rawMedia - this.getAdaptiveUpmixLatencySeconds()
+    const maxDuration = this.audioBuffer?.duration
+    if (maxDuration !== undefined && maxDuration > 0) {
+      return Math.max(0, Math.min(maxDuration, compensated))
+    }
+    return Math.max(0, compensated)
+  }
+
+  getCurrentTime(): number {
+    return this.currentTime
+  }
+
+  get playbackRate(): number {
+    return this.playbackAnchorRate
+  }
+
+  private getEffectivePlaybackRate(): number {
+    if (this.slowedReverbProcessor) {
+      const settings = this.slowedReverbProcessor.getSettings()
+      if (settings.enabled && Number.isFinite(settings.speed) && settings.speed > 0) {
+        return settings.speed
+      }
+      return 1.0
+    }
+    if (
+      this.requestedSlowedReverbSettings?.enabled &&
+      Number.isFinite(this.requestedSlowedReverbSettings.speed) &&
+      (this.requestedSlowedReverbSettings.speed ?? 0) > 0
+    ) {
+      return this.requestedSlowedReverbSettings.speed!
+    }
+    return 1.0
+  }
+
+  private applyPlaybackRateToSource(source: AudioBufferSourceNode | null): void {
+    if (!source) return
+    if (this.slowedReverbProcessor) {
+      this.slowedReverbProcessor.applyPlaybackRate(source)
+      return
+    }
+    const rate = this.getEffectivePlaybackRate()
+    try {
+      source.playbackRate.value = rate
+    } catch {
+      // Ignore audio parameter errors
+    }
+  }
+
+  private applyPlaybackRateToActiveSources(): void {
+    if (this.sourceNode) {
+      this.applyPlaybackRateToSource(this.sourceNode)
+    }
+    if (this.nextSourceNode) {
+      this.applyPlaybackRateToSource(this.nextSourceNode)
+    }
+    if (this.remoteStreamNode) {
+      const rate = this.getEffectivePlaybackRate()
+      try {
+        this.remoteStreamNode.port.postMessage({
+          type: 'set-playback-rate',
+          playbackRate: rate
+        })
+      } catch {
+        // Ignore message port errors
+      }
+    }
+  }
+
+  private setPlaybackAnchor(mediaTime: number, contextTime: number, rate: number): void {
+    const safeRate = Number.isFinite(rate) && rate > 0 ? rate : 1.0
+    this.playbackAnchorMediaTime = Math.max(0, mediaTime)
+    this.playbackAnchorContextTime = Math.max(0, contextTime)
+    this.playbackAnchorRate = safeRate
+    this.hasPlaybackAnchor = true
+    this.startTime = this.playbackAnchorContextTime - (this.playbackAnchorMediaTime / safeRate)
   }
 
   get duration(): number {
@@ -7151,8 +7309,8 @@ export class AudioEngine {
   // Canonical per-endpoint output-latency estimator used by every Parallax scheduling site (host
   // local playback, sink initial anchor, sink hard re-sync). Single estimator policy: outputLatency
   // + baseLatency. They are *components* of the render→DAC path and sum (baseLatency = destination
-  // node to audio subsystem, outputLatency = audio subsystem to device). The alternative —
-  // (ctx.currentTime − getOutputTimestamp().contextTime) — measures the same total directly but is
+  // node to audio subsystem, outputLatency = audio subsystem to device). The alternative -
+  // (ctx.currentTime − getOutputTimestamp().contextTime) - measures the same total directly but is
   // jittery without filtering and is kept only as a diagnostic in `getOutputLatencyMetrics()`. Do
   // NOT add the two estimators together; that's the double-count trap.
   //
@@ -7163,11 +7321,11 @@ export class AudioEngine {
     return this.getParallaxEndpointLatencyMs() / 1000
   }
 
-  // Public canonical estimator — same value the three scheduling sites subtract. Consumers that
+  // Public canonical estimator - same value the three scheduling sites subtract. Consumers that
   // need this for *consistency with scheduling* (the drift loop's target, host timeline anchors
   // expressed in acoustic time) must use this method rather than re-summing `outputLatency +
   // baseLatency` from `getOutputLatencyMetrics()`. Otherwise the per-sink trim would shift
-  // scheduling but not the drift target — the loop would slew to undo the trim.
+  // scheduling but not the drift target - the loop would slew to undo the trim.
   getParallaxEndpointLatencyMs(): number {
     const ctx = this.context
     if (!ctx) return 0
@@ -7177,7 +7335,7 @@ export class AudioEngine {
     return autoMs + this.parallaxSinkAdvanceMs
   }
 
-  // §14.1.1 — host pushes per-sink trim via `sink-trim-update` events. The drift loop and snap
+  // §14.1.1 - host pushes per-sink trim via `sink-trim-update` events. The drift loop and snap
   // target both consume `getParallaxEndpointLatencyMs()` so they see the new value on the next
   // 1 Hz tick; small changes discharge via slew, larger changes may produce one snap.
   setParallaxSinkAdvanceMs(ms: number): void {
@@ -7185,14 +7343,14 @@ export class AudioEngine {
     this.parallaxSinkAdvanceMs = ms
   }
 
-  // §14.1.1 — public getter so the sink renderer can echo the currently-applied trim back into the
+  // §14.1.1 - public getter so the sink renderer can echo the currently-applied trim back into the
   // periodic telemetry payload, letting the host UI display the live-effective value (and detect
   // any mismatch between what it pushed and what the sink is actually running).
   getParallaxSinkAdvanceMs(): number {
     return this.parallaxSinkAdvanceMs
   }
 
-  // §14.1.1 / §15.4 fallback path — Chromium's AudioContext.sinkId is the *device id currently
+  // §14.1.1 / §15.4 fallback path - Chromium's AudioContext.sinkId is the *device id currently
   // assigned via setSinkId*, which returns `''` for the system default route and may be empty
   // during context initialization. The renderer normalizes `''` → `'default'` so the storage key
   // is stable; pre-context returns `''` to let callers know to wait. Codex's constraint (b) says
@@ -7225,7 +7383,7 @@ export class AudioEngine {
   ): void {
     if (scheduledLeadMs >= -50) return
     console.warn(
-      `[parallax] ${site}: scheduled lead is strongly negative (${scheduledLeadMs.toFixed(2)} ms) — `
+      `[parallax] ${site}: scheduled lead is strongly negative (${scheduledLeadMs.toFixed(2)} ms) - `
         + `acoustic-timeline invariant violated, clamping to ctx.currentTime. context:`,
       {
         scheduledLeadMs,
@@ -7398,7 +7556,7 @@ export class AudioEngine {
   // Load audio from ArrayBuffer
   /**
    * Decodes an IAMF (Eclipsa Audio) file via the wasm decode worker into a
-   * 12-channel AudioBuffer in STANDARD_LAYOUTS[12] order — from there the
+   * 12-channel AudioBuffer in STANDARD_LAYOUTS[12] order - from there the
    * existing multichannel routing (and the 7.1.4 binaural path) takes over.
    * The worker does the heavy lifting off this thread; here we only copy
    * planar channels into the buffer.
@@ -8139,14 +8297,17 @@ export class AudioEngine {
 
     // Calculate when current track will end
     const currentPosition = this.currentTime + this.getAdaptiveUpmixLatencySeconds()
-    const remaining = this.audioBuffer.duration - currentPosition
-    this.scheduledEndTime = this.context.currentTime + remaining
+    const remainingMedia = Math.max(0, this.audioBuffer.duration - currentPosition)
+    const rate = this.playbackRate
+    const remainingWallClock = rate > 0 ? remainingMedia / rate : remainingMedia
+    this.scheduledEndTime = this.context.currentTime + remainingWallClock
 
     // Create and schedule the next source
     this.nextSourceNode = this.context.createBufferSource()
     this.nextSourceNode.buffer = this.nextBuffer
     this.connectSourceWithRouting(this.nextSourceNode, this.nextBuffer.numberOfChannels)
     this.connectSourceToAnalysisTap(this.nextSourceNode, this.nextBuffer.numberOfChannels)
+    this.applyPlaybackRateToSource(this.nextSourceNode)
 
     // Schedule to start exactly when current track ends
     this.nextSourceNode.start(this.scheduledEndTime)
@@ -8226,7 +8387,7 @@ export class AudioEngine {
     this.nextSourceNode = null
 
     // Update timing
-    this.startTime = this.scheduledEndTime
+    this.setPlaybackAnchor(0, this.scheduledEndTime, this.playbackRate)
     this.pauseTime = 0
     this.applyGainState(nextNormalization)
     this.clearNextNormalizationCache()
@@ -8286,6 +8447,7 @@ export class AudioEngine {
     newSource.onended = () => this.handleStandardSourceEnded(newSource)
 
     const now = this.context.currentTime
+    this.applyPlaybackRateToSource(newSource)
     newSource.start(now, 0)
 
     // Dip the shared fade node to silence and back; stop the outgoing source at the dip bottom.
@@ -8328,7 +8490,7 @@ export class AudioEngine {
     this.nextSourceNode = null
 
     // The new track starts at "now" from offset 0.
-    this.startTime = now
+    this.setPlaybackAnchor(0, now, this.playbackRate)
     this.pauseTime = 0
     this.applyGainState(pendingNextNormalization)
     this.clearNextNormalizationCache()
@@ -8484,9 +8646,12 @@ export class AudioEngine {
     }
 
     // Rapid resume: a pause fade-out is still in flight and the source is still playing.
-    // Cancel the teardown and ramp back up instead of restarting — gapless and click-free.
+    // Cancel the teardown and ramp back up instead of restarting - gapless and click-free.
     if (this.pauseFadeTimer != null && this.sourceNode) {
       this.clearPauseFadeTimer()
+      const now = this.context.currentTime
+      const currentPos = this.currentTime + this.getAdaptiveUpmixLatencySeconds()
+      this.setPlaybackAnchor(currentPos, now, this.getEffectivePlaybackRate())
       this._playbackState = 'playing'
       this.emit('stateChange', this._playbackState)
       this.startTimeUpdate()
@@ -8518,8 +8683,11 @@ export class AudioEngine {
 
     // Start from the pause position, with the optional playback fade.
     const offset = this.pauseTime
-    this.startTime = this.context.currentTime - offset
+    const now = this.context.currentTime
+    const rate = this.getEffectivePlaybackRate()
+    this.setPlaybackAnchor(offset, now, rate)
     this.schedulePlaybackFade(1, undefined, 0)
+    this.applyPlaybackRateToSource(this.sourceNode)
     this.sourceNode.start(0, offset)
 
     this._playbackState = 'playing'
@@ -8559,7 +8727,7 @@ export class AudioEngine {
     const onset = startAt ?? now
     const gain = this.fadeGainNode.gain
     // Read the live (possibly mid-ramp) value, then anchor it explicitly. linearRampToValueAtTime
-    // interpolates from the previous event, so a concrete setValueAtTime anchor is required —
+    // interpolates from the previous event, so a concrete setValueAtTime anchor is required -
     // cancelAndHoldAtTime is not a reliable ramp anchor in Chromium (the ramp jumps to target).
     const current = gain.value
     gain.cancelScheduledValues(now)
@@ -8628,7 +8796,9 @@ export class AudioEngine {
     if (this._playbackState !== 'playing' || !this.context) return
 
     // Record the pause position now so the seek bar/time stay correct while the audio fades out.
-    this.pauseTime = this.context.currentTime - this.startTime
+    const currentMediaPos = this.currentTime + this.getAdaptiveUpmixLatencySeconds()
+    this.pauseTime = currentMediaPos
+    this.setPlaybackAnchor(currentMediaPos, this.context.currentTime, this.getEffectivePlaybackRate())
     this.cancelScheduledNext() // Cancel scheduled next track
 
     this._playbackState = 'paused'
@@ -8664,6 +8834,7 @@ export class AudioEngine {
   stop(): void | Promise<void> {
     this.invalidateLoadOperations()
     this.clearPauseFadeTimer()
+    this.hasPlaybackAnchor = false
     const stopLoadGeneration = this.loadGeneration
     if (this.isNativeExclusiveMode()) {
       const lifecycleSuppression = this.beginNativeLifecycleSuppression()
@@ -8694,6 +8865,8 @@ export class AudioEngine {
       this.remoteStreamNode?.port.postMessage({ type: 'clear' })
       void this.clearRemoteStreamState(true)
       this.pauseTime = 0
+      this.setPlaybackAnchor(0, this.context?.currentTime ?? 0, 1.0)
+      this.hasPlaybackAnchor = false
       this._playbackState = 'stopped'
       this.emit('stateChange', this._playbackState)
       this.emit('timeUpdate', 0)
@@ -8711,6 +8884,8 @@ export class AudioEngine {
     this.cancelScheduledNext()
     this.releaseDecodedBuffers()
     this.pauseTime = 0
+    this.setPlaybackAnchor(0, this.context?.currentTime ?? 0, 1.0)
+    this.hasPlaybackAnchor = false
     this._playbackState = 'stopped'
     this.emit('stateChange', this._playbackState)
     this.emit('timeUpdate', 0)
@@ -8800,13 +8975,18 @@ export class AudioEngine {
       const seekSource = this.sourceNode
       seekSource.onended = () => this.handleStandardSourceEnded(seekSource)
 
-      this.startTime = this.context.currentTime - clampedTime
+      const now = this.context.currentTime
+      const rate = this.getEffectivePlaybackRate()
+      this.setPlaybackAnchor(clampedTime, now, rate)
+      this.applyPlaybackRateToSource(this.sourceNode)
       this.sourceNode.start(0, clampedTime)
 
       // Reschedule gapless transition with new timing
       if (this.nextBuffer) {
         this.scheduleGaplessTransition()
       }
+    } else {
+      this.setPlaybackAnchor(clampedTime, this.context?.currentTime ?? 0, this.getEffectivePlaybackRate())
     }
 
     this.emit('timeUpdate', clampedTime)
@@ -8995,6 +9175,36 @@ export class AudioEngine {
     this.preampNode.gain.value = Math.pow(10, effectiveDb / 20)
   }
 
+  updateSlowedReverb(settings: Partial<SlowedReverbSettings>): void {
+    this.requestedSlowedReverbSettings = {
+      ...(this.requestedSlowedReverbSettings ?? {}),
+      ...settings,
+    }
+    if (!this.slowedReverbProcessor && this.context) {
+      this.slowedReverbProcessor = new SlowedReverbProcessor(this.context)
+      this.rebuildStandardAnalysisGraphRouting()
+    }
+    this.slowedReverbProcessor?.updateSettings(settings)
+    const newRate = this.getEffectivePlaybackRate()
+
+    if (this._playbackState === 'playing' && this.context) {
+      const now = this.context.currentTime
+      const currentMediaPos = this.currentTime + this.getAdaptiveUpmixLatencySeconds()
+      this.setPlaybackAnchor(currentMediaPos, now, newRate)
+      this.applyPlaybackRateToActiveSources()
+      if (this.nextBuffer) {
+        this.scheduleGaplessTransition()
+      }
+    } else {
+      this.applyPlaybackRateToActiveSources()
+      this.setPlaybackAnchor(this.pauseTime, this.context?.currentTime ?? 0, newRate)
+    }
+  }
+
+  getSlowedReverbProcessor(): SlowedReverbProcessor | null {
+    return this.slowedReverbProcessor
+  }
+
   private _mapBandType(type: EQBand['type']): BiquadFilterType {
     switch (type) {
       case 'lowshelf': return 'lowshelf'
@@ -9037,8 +9247,15 @@ export class AudioEngine {
   private startTimeUpdate(): void {
     this.stopTimeUpdate()
 
+    let lastEmitAtMs = 0
     const update = () => {
-      this.emit('timeUpdate', this.currentTime)
+      const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now()
+      if (nowMs - lastEmitAtMs >= 80) {
+        lastEmitAtMs = nowMs
+        const current = this.currentTime
+        this.emit('timeUpdate', current)
+        this.checkAndEmitYouTubeScrobble(current)
+      }
       this.animationFrame = requestAnimationFrame(update)
     }
 
@@ -9122,6 +9339,10 @@ export class AudioEngine {
     if (this.workletNode) {
       this.workletNode.disconnect()
       this.workletNode = null
+    }
+    if (this.slowedReverbProcessor) {
+      try { this.slowedReverbProcessor.destroy() } catch { /* ignore */ }
+      this.slowedReverbProcessor = null
     }
     this.disconnectRemoteStreamNode()
     this.disconnectParallaxSinkNode()

@@ -4,7 +4,7 @@ import { useUIStore } from '../../stores/uiStore'
 import { audioEngine } from '../../audio/AudioEngine'
 import type { EQBand } from '../../types/audio'
 import { EQ_MAX_BANDS, EQ_PASS_FILTER_DEFAULT_Q, isPassEQBandType } from '../../utils/eq'
-import EQFrequencyResponse from './EQFrequencyResponse'
+import UmbraEqGraph from './UmbraEqGraph'
 import EQSpectrumOverlay from './EQSpectrumOverlay'
 import EQBandSlider from './EQBandSlider'
 
@@ -230,20 +230,16 @@ export default function EQPanel() {
       </div>
 
       {/* Frequency response curve + spectrum overlay */}
-      <div className="eq-response-area" ref={responseAreaRef}>
+      <div className="eq-response-area" ref={responseAreaRef} style={{ position: 'relative' }}>
         <EQSpectrumOverlay
           width={responseDims.width}
           height={responseDims.height}
         />
-        <EQFrequencyResponse
+        <UmbraEqGraph
           bands={bands}
           enabled={enabled}
-          selectedBandIndex={selectedBandIndex}
-          onBandDrag={handleBandDragOnCurve}
-          onBandSelect={setSelectedBandIndex}
           sampleRate={sampleRate}
-          width={responseDims.width}
-          height={responseDims.height}
+          onBandChange={handleBandDragOnCurve}
         />
       </div>
 

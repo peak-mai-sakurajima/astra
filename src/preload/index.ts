@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer, webFrame } from 'electron'
 import type { NotchAPI } from '../types/notch'
 import { join } from 'path'
+import { existsSync } from 'fs'
 import { readFile } from 'fs/promises'
 import { getHeapSpaceStatistics } from 'v8'
 import type {
@@ -64,11 +65,16 @@ import type {
   LastFmStatus
 } from '../types/lastFm'
 import type {
+  LyricsEnrichRequest,
+  LyricsEnrichResponse,
   LyricsFormat,
   LyricsManualClearResult,
   LyricsManualImportResult,
   LyricsLookupResult,
   LyricsOffsetSetResult,
+  LyricsSourceCandidate,
+  LyricsSourceId,
+  LyricsSourceReport,
   LyricsStatus,
   LyricsTrackOverride,
   LyricsTrackQuery
@@ -698,35 +704,61 @@ type NativeAddonModule = VisualizerDSP & NativeAudioAddonModule
 // Load Native Module
 let visualizerDSP: NativeAddonModule | null = null
 let nativeAddonLoadError: string | null = null
-try {
-  // Determine path based on environment
-  const isDev = process.env.NODE_ENV === 'development'
-  let modulePath: string
 
-  if (isDev) {
-    // In dev: .../astra/native/build/Release/visualizer_dsp.node
-    // __dirname is .../out/preload
-    modulePath = join(__dirname, '../../native/build/Release/visualizer_dsp.node')
-  } else {
-    // In prod: .../resources/native/visualizer_dsp.node
-    modulePath = join(process.resourcesPath, 'native/visualizer_dsp.node')
-  }
+const candidateDSPPaths: string[] = [
+  join(__dirname, '../../native/build/Release/visualizer_dsp.node'),
+  join(__dirname, '../../resources/native/visualizer_dsp.node'),
+  join(process.cwd(), 'native/build/Release/visualizer_dsp.node'),
+  join(process.cwd(), 'resources/native/visualizer_dsp.node'),
+  ...(typeof process.resourcesPath === 'string' ? [
+    join(process.resourcesPath, 'native/visualizer_dsp.node'),
+    join(process.resourcesPath, 'app.asar.unpacked/native/build/Release/visualizer_dsp.node'),
+    join(process.resourcesPath, 'app.asar.unpacked/resources/native/visualizer_dsp.node')
+  ] : [])
+]
 
-  // Try to load
-  visualizerDSP = require(modulePath)
-  if (!visualizerDSP?.playback) {
-    nativeAddonLoadError = 'Native addon loaded, but playback exports are missing. Rebuild the native addon for this platform.'
+for (const p of candidateDSPPaths) {
+  try {
+    if (existsSync(p)) {
+      visualizerDSP = require(p)
+      if (!visualizerDSP?.playback) {
+        nativeAddonLoadError = 'Native addon loaded, but playback exports are missing. Rebuild the native addon for this platform.'
+      } else {
+        nativeAddonLoadError = null
+      }
+      console.log('Native visualizer DSP module loaded successfully', p)
+      break
+    }
+  } catch (error) {
+    nativeAddonLoadError = error instanceof Error
+      ? `Failed to load native addon: ${error.message}`
+      : 'Failed to load native addon.'
   }
-  console.log('Native visualizer DSP module loaded successfully', modulePath)
-} catch (error) {
-  nativeAddonLoadError = error instanceof Error
-    ? `Failed to load native addon: ${error.message}`
-    : 'Failed to load native addon.'
-  console.warn('Failed to load native visualizer DSP module:', error)
+}
+
+if (!visualizerDSP) {
+  try {
+    const fallbackPath = join(__dirname, '../../native/build/Release/visualizer_dsp.node')
+    visualizerDSP = require(fallbackPath)
+    if (!visualizerDSP?.playback) {
+      nativeAddonLoadError = 'Native addon loaded, but playback exports are missing. Rebuild the native addon for this platform.'
+    } else {
+      nativeAddonLoadError = null
+    }
+    console.log('Native visualizer DSP module loaded successfully via fallback', fallbackPath)
+  } catch (error) {
+    nativeAddonLoadError = error instanceof Error
+      ? `Failed to load native addon: ${error.message}`
+      : 'Failed to load native addon.'
+    console.warn('Failed to load native visualizer DSP module:', error)
+  }
 }
 
 const nativeAudioController = createNativeAudioController(visualizerDSP, {
-  unavailableReason: nativeAddonLoadError
+  unavailableReason: nativeAddonLoadError,
+  resolveStreamPath: async (filePath: string) => {
+    return ipcRenderer.invoke('cloud-sync:resolve-stream-url', filePath)
+  }
 })
 
 function getBlinkResourceUsage(): MemoryDiagnosticsBlinkResourceUsageSnapshot {
@@ -1247,14 +1279,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
     //     20-25 ms) that breaks the "calibrate manual trim once" path. Phase 1 nominal
     //     timeline alone gives a stable (if biased) offset users can dial in once and trust.
     //     Polarity flipped: predictor is now OPT-IN again, via PARALLAX_ENABLE_HOST_PREDICTOR=1.
-    //   - PARALLAX_DISABLE_HOST_PREDICTOR still honored as an explicit override — forces off
+    //   - PARALLAX_DISABLE_HOST_PREDICTOR still honored as an explicit override - forces off
     //     even if the enable flag is set, so users who already had the kill switch in their
     //     env stay at off without breakage.
     //
     // CSV `loop_source` continues to distinguish predictor vs phase1 frames so the active path
     // is verifiable per session.
     //
-    // The flag still lives on the SINK process — same gotcha as before
+    // The flag still lives on the SINK process - same gotcha as before
     // (feedback_parallax-env-flag-machine-side memory). Setting it on the host has no effect.
     useHostPredictor: ((): boolean => {
       const explicitDisable = process.env.PARALLAX_DISABLE_HOST_PREDICTOR
@@ -1262,7 +1294,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       const explicitEnable = process.env.PARALLAX_ENABLE_HOST_PREDICTOR
       return explicitEnable === '1' || explicitEnable === 'true'
     })(),
-    // §14.1.4 — `--zone` launch flag (or PARALLAX_LAUNCH_ZONE=1 env). Read once at preload init.
+    // §14.1.4 - `--zone` launch flag (or PARALLAX_LAUNCH_ZONE=1 env). Read once at preload init.
     // Main process translates the argv flag into the env var before this script runs. Renderer's
     // uiStore seeds `isZoneDisplayActive` from this OR the persisted preference.
     launchInZoneMode: ((): boolean => {
@@ -1287,7 +1319,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     setSinkEnabled: (enabled: boolean): Promise<ParallaxStatus> =>
       ipcRenderer.invoke('parallax:setSinkEnabled', enabled),
     // §20 Commit 2. mDNS browse on/off + event subscription. Advertise lifecycle is owned by
-    // main (bound to sinkEnabled) — no IPC needed there.
+    // main (bound to sinkEnabled) - no IPC needed there.
     startDiscoveryBrowse: (): Promise<{ ok: true }> =>
       ipcRenderer.invoke('parallax:startDiscoveryBrowse'),
     stopDiscoveryBrowse: (): Promise<{ ok: true }> =>
@@ -1366,7 +1398,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('parallax:setSinkTrim', sinkId, outputDeviceId, outputDeviceLabel, advanceMs),
     // §14.1.2. Sink-side durable pairing. `setSinkConnection` persists creds after a successful
     // pair; `getSinkConnection` populates the "paired with X" UI; `forgetSinkConnection` is the
-    // sink-side symmetric of the host's "Revoke" — wipes creds and stops auto-reconnect.
+    // sink-side symmetric of the host's "Revoke" - wipes creds and stops auto-reconnect.
     forgetSinkConnection: (): Promise<ParallaxStatus> =>
       ipcRenderer.invoke('parallax:forgetSinkConnection'),
     reconnectFromPersisted: (): Promise<ParallaxStatus> =>
@@ -1423,6 +1455,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   lyrics: {
     getStatus: (): Promise<LyricsStatus> => ipcRenderer.invoke('lyrics:getStatus'),
+    getSourcePriority: (): Promise<LyricsSourceId[]> => ipcRenderer.invoke('lyrics:getSourcePriority'),
+    setSourcePriority: (priority: LyricsSourceId[]): Promise<LyricsStatus> =>
+      ipcRenderer.invoke('lyrics:setSourcePriority', priority),
+    discoverSources: (query: LyricsTrackQuery): Promise<LyricsSourceCandidate[]> =>
+      ipcRenderer.invoke('lyrics:discoverSources', query),
+    discoverSourceReports: (query: LyricsTrackQuery): Promise<LyricsSourceReport[]> =>
+      ipcRenderer.invoke('lyrics:discoverSourceReports', query),
+    enrich: (request: LyricsEnrichRequest): Promise<LyricsEnrichResponse> =>
+      ipcRenderer.invoke('lyrics:enrich', request),
     setEnabled: (enabled: boolean): Promise<LyricsStatus> => ipcRenderer.invoke('lyrics:setEnabled', enabled),
     setLrclibBaseUrl: (baseUrl: string): Promise<LyricsStatus> =>
       ipcRenderer.invoke('lyrics:setLrclibBaseUrl', baseUrl),
@@ -1601,6 +1642,48 @@ contextBridge.exposeInMainWorld('electronAPI', {
   startRemoteStream: (filePath: string, outputSampleRate: number, expectedChannels?: number | null) =>
     ipcRenderer.invoke('audio:startRemoteStream', filePath, outputSampleRate, expectedChannels) as Promise<RemoteStreamInfo>,
   cancelRemoteStream: (sessionId: number) => ipcRenderer.invoke('audio:cancelRemoteStream', sessionId) as Promise<void>,
+  appleMusicAuth: (params: { scriptText?: string; cookieHeader?: string; token?: string; disconnect?: boolean }) =>
+    ipcRenderer.invoke('cloud-sync:apple-music-auth', params) as Promise<any>,
+  appleMusicStatus: () =>
+    ipcRenderer.invoke('cloud-sync:apple-music-status') as Promise<any>,
+  appleMusicDisconnect: () =>
+    ipcRenderer.invoke('cloud-sync:apple-music-disconnect') as Promise<any>,
+  appleMusicLoginWindow: () =>
+    ipcRenderer.invoke('cloud-sync:apple-music-login-window') as Promise<any>,
+  appleMusicMatch: (track: { isrc?: string | null; title?: string | null; artist?: string | null }) =>
+    ipcRenderer.invoke('cloud-sync:apple-music-match', track) as Promise<any>,
+  appleMusicSelectStream: (params: { tier?: string; audioTraits: string[]; preferAtmos?: boolean }) =>
+    ipcRenderer.invoke('cloud-sync:apple-music-select-stream', params) as Promise<any>,
+  appleMusicTransformInit: (rawInitBuf: Uint8Array) =>
+    ipcRenderer.invoke('cloud-sync:apple-music-transform-init', rawInitBuf) as Promise<Uint8Array>,
+  searchAppleMusic: (query: string) =>
+    ipcRenderer.invoke('cloud-sync:apple-music-search', query) as Promise<any>,
+  lookupAppleMusicSong: (songId: string) =>
+    ipcRenderer.invoke('cloud-sync:apple-music-lookup', songId) as Promise<any>,
+  youtubeMusicAuth: (params: { sapisid?: string; cookieHeader?: string; accessToken?: string; refreshToken?: string; disconnect?: boolean }) =>
+    ipcRenderer.invoke('cloud-sync:youtube-music-auth', params) as Promise<any>,
+  youtubeMusicStatus: () =>
+    ipcRenderer.invoke('cloud-sync:youtube-music-status') as Promise<any>,
+  youtubeMusicDisconnect: () =>
+    ipcRenderer.invoke('cloud-sync:youtube-music-disconnect') as Promise<any>,
+  getYouTubeMusicFeed: (params?: { mood?: string }) =>
+    ipcRenderer.invoke('cloud-sync:get-ytm-feed', params) as Promise<any>,
+  searchYouTubeMusic: (query: string) =>
+    ipcRenderer.invoke('cloud-sync:ytm-search', query) as Promise<any[]>,
+  searchYouTubeMusicCatalog: (query: string) =>
+    ipcRenderer.invoke('cloud-sync:ytm-search-catalog', query) as Promise<any>,
+  getYouTubeMusicPlaylist: (playlistId: string) =>
+    ipcRenderer.invoke('cloud-sync:get-ytm-playlist', playlistId) as Promise<any[]>,
+  getYouTubeMusicRadio: (videoId: string, seedTitle?: string, seedArtist?: string) =>
+    ipcRenderer.invoke('cloud-sync:ytm-radio', videoId, seedTitle, seedArtist) as Promise<any[]>,
+  resolveYouTubeAudioUrl: (videoId: string) =>
+    ipcRenderer.invoke('cloud-sync:ytm-resolve-stream', videoId) as Promise<string | null>,
+  lookupYouTubeMusicSong: (videoId: string) =>
+    ipcRenderer.invoke('cloud-sync:ytm-lookup', videoId) as Promise<any>,
+  scrobbleYouTubeMusic: (videoId: string, currentTime: number, duration?: number) =>
+    ipcRenderer.invoke('cloud-sync:ytm-scrobble', { videoId, currentTime, duration }) as Promise<boolean>,
+  resolveStreamUrl: (filePath: string) =>
+    ipcRenderer.invoke('cloud-sync:resolve-stream-url', filePath) as Promise<string>,
   getReplayGainScanEnabled: () => ipcRenderer.invoke('audio:getReplayGainScanEnabled') as Promise<boolean>,
   setReplayGainScanEnabled: (enabled: boolean) => ipcRenderer.invoke('audio:setReplayGainScanEnabled', enabled) as Promise<boolean>,
   onRemoteLoadProgress: (callback: (progress: RemoteAudioLoadProgress) => void) => {
@@ -1905,14 +1988,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
 contextBridge.exposeInMainWorld('visualizerAPI', visualizerDSP)
 // Diagnostics sibling to `visualizerAPI` (which is `null` when the addon fails to load, so it
 // can't carry a reason itself). Lets the renderer surface *why* native-only visualizers are
-// blank — the reason string distinguishes a missing file from a shared-lib/ABI mismatch.
+// blank - the reason string distinguishes a missing file from a shared-lib/ABI mismatch.
 contextBridge.exposeInMainWorld('visualizerAddonStatus', {
   available: Boolean(visualizerDSP),
   reason: nativeAddonLoadError,
 })
 contextBridge.exposeInMainWorld('nativeAudioAPI', nativeAudioController)
-// §22 Commit 1 — Parallax loopback (Windows-only WASAPI, stubbed elsewhere). Wrapped in plain
-// JS thunks rather than exposing the native sub-object directly — contextBridge handles
+// §22 Commit 1 - Parallax loopback (Windows-only WASAPI, stubbed elsewhere). Wrapped in plain
+// JS thunks rather than exposing the native sub-object directly - contextBridge handles
 // `visualizerDSP` at top level via Electron's special path but does NOT fully forward arbitrary
 // nested native objects, so a sub-object extraction (which is what we want here) returns
 // proxies that don't invoke cleanly. The wrappers are cheap, stay in the preload process (no
@@ -2212,6 +2295,11 @@ declare global {
       }
       lyrics: {
         getStatus: () => Promise<LyricsStatus>
+        getSourcePriority: () => Promise<LyricsSourceId[]>
+        setSourcePriority: (priority: LyricsSourceId[]) => Promise<LyricsStatus>
+        discoverSources: (query: LyricsTrackQuery) => Promise<LyricsSourceCandidate[]>
+        discoverSourceReports: (query: LyricsTrackQuery) => Promise<LyricsSourceReport[]>
+        enrich: (request: LyricsEnrichRequest) => Promise<LyricsEnrichResponse>
         setEnabled: (enabled: boolean) => Promise<LyricsStatus>
         setLrclibBaseUrl: (baseUrl: string) => Promise<LyricsStatus>
         getForTrack: (query: LyricsTrackQuery) => Promise<LyricsLookupResult>
@@ -2298,6 +2386,27 @@ declare global {
       cancelProgressiveStream: (sessionId: number) => Promise<void>
       startRemoteStream: (filePath: string, outputSampleRate: number, expectedChannels?: number | null) => Promise<RemoteStreamInfo>
       cancelRemoteStream: (sessionId: number) => Promise<void>
+      appleMusicAuth: (params: { scriptText?: string; cookieHeader?: string; token?: string; disconnect?: boolean }) => Promise<any>
+      appleMusicStatus: () => Promise<any>
+      appleMusicDisconnect: () => Promise<any>
+      appleMusicLoginWindow: () => Promise<any>
+      appleMusicMatch: (track: { isrc?: string | null; title?: string | null; artist?: string | null }) => Promise<any>
+      appleMusicSelectStream: (params: { tier?: string; audioTraits: string[]; preferAtmos?: boolean }) => Promise<any>
+      appleMusicTransformInit: (rawInitBuf: Uint8Array) => Promise<Uint8Array>
+      searchAppleMusic: (query: string) => Promise<{ songs: any[]; albums: any[]; artists: any[] }>
+      lookupAppleMusicSong: (songId: string) => Promise<any>
+      youtubeMusicAuth: (params: { sapisid?: string; cookieHeader?: string; accessToken?: string; refreshToken?: string; disconnect?: boolean }) => Promise<any>
+      youtubeMusicStatus: () => Promise<any>
+      youtubeMusicDisconnect: () => Promise<any>
+      getYouTubeMusicFeed: (params?: { mood?: string }) => Promise<any>
+      searchYouTubeMusic: (query: string) => Promise<any[]>
+      searchYouTubeMusicCatalog: (query: string) => Promise<{ songs: any[]; albums: any[]; artists: any[] }>
+      getYouTubeMusicPlaylist: (playlistId: string) => Promise<any[]>
+      getYouTubeMusicRadio: (videoId: string, seedTitle?: string, seedArtist?: string) => Promise<any[]>
+      resolveYouTubeAudioUrl: (videoId: string) => Promise<string | null>
+      lookupYouTubeMusicSong: (videoId: string) => Promise<any>
+      scrobbleYouTubeMusic: (videoId: string, currentTime: number, duration?: number) => Promise<boolean>
+      resolveStreamUrl: (filePath: string) => Promise<string>
       getReplayGainScanEnabled: () => Promise<boolean>
       setReplayGainScanEnabled: (enabled: boolean) => Promise<boolean>
       onRemoteLoadProgress: (callback: (progress: RemoteAudioLoadProgress) => void) => () => void
@@ -2506,7 +2615,7 @@ declare global {
     // `reason` carries the preload's load-failure message when it didn't load.
     visualizerAddonStatus: { available: boolean; reason: string | null }
 
-    // §22 Commit 1 — Parallax loopback (Windows-only). Null on platforms / builds where the
+    // §22 Commit 1 - Parallax loopback (Windows-only). Null on platforms / builds where the
     // native module didn't load or the loopback exports aren't present.
     parallaxLoopbackAPI: ParallaxLoopbackNative | null
   }

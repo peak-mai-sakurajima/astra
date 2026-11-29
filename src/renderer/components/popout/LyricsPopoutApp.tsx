@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+﻿import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import type { LyricsPopoutSnapshot } from '../../../types/lyricsPopout'
 import { useLyricsSyncedView } from '../../hooks/useLyricsSyncedView'
 import { useLyricsDisplaySettingsStore } from '../../stores/lyricsDisplaySettingsStore'
+import { useLyricsAnimationAppearance } from '../../hooks/useLyricsAnimationAppearance'
 import LyricsLineContent from '../lyrics/LyricsLineContent'
 import {
   DEFAULT_LYRICS_BODY_COPY,
@@ -36,14 +37,14 @@ function clampTime(value: number, duration: number): number {
   return Math.max(0, Math.min(duration, value))
 }
 
-function useLyricsPopoutClock(snapshot: LyricsPopoutSnapshot): number {
+function useLyricsPopoutClock(snapshot: LyricsPopoutSnapshot, syncOffsetSec = 0): number {
   const [currentTime, setCurrentTime] = useState(() => (
-    getCompensatedLyricsTime(snapshot.currentTime, snapshot.duration, snapshot.effectiveDelayMs)
+    getCompensatedLyricsTime(snapshot.currentTime, snapshot.duration, snapshot.effectiveDelayMs, syncOffsetSec)
   ))
 
   useEffect(() => {
     if (snapshot.playbackState !== 'playing') {
-      setCurrentTime(getCompensatedLyricsTime(snapshot.currentTime, snapshot.duration, snapshot.effectiveDelayMs))
+      setCurrentTime(getCompensatedLyricsTime(snapshot.currentTime, snapshot.duration, snapshot.effectiveDelayMs, syncOffsetSec))
       return
     }
 
@@ -52,7 +53,7 @@ function useLyricsPopoutClock(snapshot: LyricsPopoutSnapshot): number {
     const tick = () => {
       const elapsedSeconds = Math.max(0, (Date.now() - snapshot.capturedAt) / 1000)
       const projectedTime = clampTime(snapshot.currentTime + elapsedSeconds, snapshot.duration)
-      setCurrentTime(getCompensatedLyricsTime(projectedTime, snapshot.duration, snapshot.effectiveDelayMs))
+      setCurrentTime(getCompensatedLyricsTime(projectedTime, snapshot.duration, snapshot.effectiveDelayMs, syncOffsetSec))
       frameId = window.requestAnimationFrame(tick)
     }
 
@@ -67,7 +68,8 @@ function useLyricsPopoutClock(snapshot: LyricsPopoutSnapshot): number {
     snapshot.currentTime,
     snapshot.duration,
     snapshot.effectiveDelayMs,
-    snapshot.playbackState
+    snapshot.playbackState,
+    syncOffsetSec
   ])
 
   return currentTime
@@ -77,18 +79,19 @@ export default function LyricsPopoutApp() {
   const [snapshot, setSnapshot] = useState<LyricsPopoutSnapshot>(EMPTY_SNAPSHOT)
   const [isExpanded, setIsExpanded] = useState(true)
   const hasAdoptedPreferredExpandedRef = useRef(false)
-  const currentTime = useLyricsPopoutClock(snapshot)
   const lyricsDisplaySettings = useLyricsDisplaySettingsStore((s) => s.settings)
+  const { appearance: lyricsAnimation } = useLyricsAnimationAppearance()
+  const currentTime = useLyricsPopoutClock(snapshot, lyricsDisplaySettings.syncOffsetSec)
   const trackTitle = useMemo(() => snapshot.currentTrack?.title?.trim() || '', [snapshot.currentTrack?.title])
   const trackDetail = useMemo(() => (
     [snapshot.currentTrack?.artist, snapshot.currentTrack?.album]
       .filter((value): value is string => Boolean(value && value.trim()))
-      .join(' • ')
+      .join(' â€¢ ')
   ), [snapshot.currentTrack?.album, snapshot.currentTrack?.artist])
   const trackLine = useMemo(() => (
     [trackTitle, trackDetail]
       .filter((value): value is string => Boolean(value))
-      .join(' • ')
+      .join(' â€¢ ')
   ), [trackDetail, trackTitle])
 
   const adoptPreferredExpanded = (nextSnapshot: LyricsPopoutSnapshot) => {
@@ -217,7 +220,7 @@ export default function LyricsPopoutApp() {
                 isActive={displayLine.kind === 'lyric' && displayIndex === activeSyncedLineIndex}
                 settings={lyricsDisplaySettings}
                 seekTimeSeconds={displayLine.kind === 'lyric'
-                  ? getLyricsLineSeekTimeSeconds(displayLine.timestampMs, snapshot.duration, snapshot.effectiveDelayMs)
+                  ? getLyricsLineSeekTimeSeconds(displayLine.timestampMs, snapshot.duration, snapshot.effectiveDelayMs, lyricsDisplaySettings.syncOffsetSec)
                   : null}
                 seekTabIndex={Math.abs(distance) <= 1 ? undefined : -1}
                 onSeek={handleLyricsLineSeek}
@@ -279,7 +282,7 @@ export default function LyricsPopoutApp() {
                 isActive={displayLine.kind === 'lyric' && displayLine.displayIndex === activeSyncedLineIndex}
                 settings={lyricsDisplaySettings}
                 seekTimeSeconds={displayLine.kind === 'lyric'
-                  ? getLyricsLineSeekTimeSeconds(displayLine.timestampMs, snapshot.duration, snapshot.effectiveDelayMs)
+                  ? getLyricsLineSeekTimeSeconds(displayLine.timestampMs, snapshot.duration, snapshot.effectiveDelayMs, lyricsDisplaySettings.syncOffsetSec)
                   : null}
                 onSeek={handleLyricsLineSeek}
               />
@@ -302,7 +305,11 @@ export default function LyricsPopoutApp() {
 
   return (
     <main className="lyrics-popout-root">
-      <section className={`transport-lyrics-shelf-content lyrics-popout-panel ${isExpanded ? 'is-expanded' : 'is-compact'}`.trim()}>
+      <section
+        className={`transport-lyrics-shelf-content lyrics-popout-panel ${isExpanded ? 'is-expanded' : 'is-compact'}`.trim()}
+        {...lyricsAnimation.attributes}
+        style={lyricsAnimation.style}
+      >
         <div className="lyrics-popout-top" title={trackLine || 'No track selected'}>
           <div className="lyrics-popout-top-drag-region" aria-hidden="true" />
           <header className="transport-lyrics-shelf-header lyrics-popout-top-header">
@@ -356,3 +363,4 @@ export default function LyricsPopoutApp() {
     </main>
   )
 }
+

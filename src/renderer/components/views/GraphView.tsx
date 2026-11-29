@@ -207,6 +207,7 @@ export default function GraphView() {
   const trackPaths = useLibraryStore((state) => state.trackPaths)
   const fullTrackPaths = useLibraryStore((state) => state.fullTrackPaths)
   const fullTracksStatus = useLibraryStore((state) => state.fullTracksStatus)
+  const recentlyPlayedPaths = useLibraryStore((state) => state.recentlyPlayedPaths)
   const trackCacheVersion = useLibraryStore((state) => state.trackCacheVersion)
   const resolveTrackPaths = useLibraryStore((state) => state.resolveTrackPaths)
   const totalTrackCount = useLibraryStore((state) => state.totalTrackCount)
@@ -284,9 +285,19 @@ export default function GraphView() {
     () => (fullTracksStatus === 'complete' ? resolveTrackPaths(fullTrackPaths) : []),
     [resolveTrackPaths, fullTrackPaths, fullTracksStatus, trackCacheVersion]
   )
-  const graphTracks = fullTracks.length > 0
-    ? fullTracks
-    : (!selectedAlbum && !selectedArtist ? tracks : [])
+  const recentlyPlayedTracks = useMemo(
+    () => resolveTrackPaths(recentlyPlayedPaths),
+    [resolveTrackPaths, trackCacheVersion, recentlyPlayedPaths]
+  )
+  const graphTracks = useMemo(() => {
+    const base = fullTracks.length > 0
+      ? fullTracks
+      : (!selectedAlbum && !selectedArtist ? tracks : [])
+    if (recentlyPlayedTracks.length === 0) return base
+    const pathSet = new Set(base.map((t) => t.path))
+    const extra = recentlyPlayedTracks.filter((t) => !pathSet.has(t.path))
+    return extra.length > 0 ? [...base, ...extra] : base
+  }, [fullTracks, selectedAlbum, selectedArtist, tracks, recentlyPlayedTracks])
 
   useEffect(() => {
     if (totalTrackCount <= 0 || graphTracks.length > 0 || isLibraryLoading) return

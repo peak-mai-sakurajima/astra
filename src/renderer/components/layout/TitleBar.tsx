@@ -19,7 +19,7 @@ import AstraActivityIndicator from '../activity/AstraActivityIndicator'
 import AstraLogo from '../icons/AstraLogo'
 
 const ASTRA_SUPPORT_URL = 'https://ko-fi.com/boof2015'
-const FPS_SAMPLE_INTERVAL_MS = 1000
+const FPS_SAMPLE_INTERVAL_MS = 2000
 const FPS_SAMPLE_WINDOW_MS = 200
 const ANALYZER_RAIL_COLLAPSE_QUERY = '(max-width: 1040px)'
 
@@ -219,16 +219,23 @@ export default function TitleBar() {
     }
 
     const runSample = () => {
+      if (document.visibilityState === 'hidden') return
       clearActiveSample()
       sampleAnimationFrame = window.requestAnimationFrame(tick)
     }
 
     runSample()
     const intervalId = window.setInterval(runSample, FPS_SAMPLE_INTERVAL_MS)
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') runSample()
+      else clearActiveSample()
+    }
+    document.addEventListener('visibilitychange', onVisibilityChange)
 
     return () => {
       disposed = true
       window.clearInterval(intervalId)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
       clearActiveSample()
     }
   }, [])

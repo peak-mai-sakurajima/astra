@@ -10,6 +10,13 @@ import {
   parseEQPresetJSON,
   serializeEQPresetData,
 } from '../utils/eq'
+import {
+  DEFAULT_FREQUENCIES,
+  DEFAULT_Q,
+  filterType,
+  UMBRA_BUILTIN_ORDER,
+  UMBRA_BUILTIN_PRESETS,
+} from '../utils/umbraAudio'
 import { useAudioSettingsStore } from './audioSettingsStore'
 
 let bandIdCounter = 0
@@ -247,57 +254,31 @@ let isApplyingDeviceProfileRestore = false
 // Default bands & built-in presets
 // ============================================
 
-const DEFAULT_BANDS: EQBand[] = [
-  { id: genId(), type: 'lowshelf', frequency: 60, gain: 0, Q: 0.707 },
-  { id: genId(), type: 'peaking', frequency: 250, gain: 0, Q: 1.0 },
-  { id: genId(), type: 'peaking', frequency: 1000, gain: 0, Q: 1.0 },
-  { id: genId(), type: 'peaking', frequency: 4000, gain: 0, Q: 1.0 },
-  { id: genId(), type: 'highshelf', frequency: 12000, gain: 0, Q: 0.707 },
-]
+const DEFAULT_BANDS: EQBand[] = DEFAULT_FREQUENCIES.map((freq, i) => ({
+  id: genId(),
+  type: filterType(i),
+  frequency: freq,
+  gain: 0,
+  Q: DEFAULT_Q,
+}))
 
-const BUILT_IN_PRESETS: EQPreset[] = [
-  { id: 'flat', name: 'Flat', bands: DEFAULT_BANDS.map(b => ({ ...b, id: genId() })), preamp: 0 },
-  {
-    id: 'bass-boost', name: 'Bass Boost', preamp: -2,
-    bands: [
-      { id: genId(), type: 'lowshelf', frequency: 60, gain: 6, Q: 0.707 },
-      { id: genId(), type: 'peaking', frequency: 150, gain: 4, Q: 1.0 },
-      { id: genId(), type: 'peaking', frequency: 400, gain: 1, Q: 1.0 },
-      { id: genId(), type: 'peaking', frequency: 1000, gain: 0, Q: 1.0 },
-      { id: genId(), type: 'highshelf', frequency: 12000, gain: 0, Q: 0.707 },
-    ],
-  },
-  {
-    id: 'treble-boost', name: 'Treble Boost', preamp: -2,
-    bands: [
-      { id: genId(), type: 'lowshelf', frequency: 60, gain: 0, Q: 0.707 },
-      { id: genId(), type: 'peaking', frequency: 1000, gain: 0, Q: 1.0 },
-      { id: genId(), type: 'peaking', frequency: 4000, gain: 3, Q: 1.0 },
-      { id: genId(), type: 'peaking', frequency: 8000, gain: 5, Q: 1.0 },
-      { id: genId(), type: 'highshelf', frequency: 12000, gain: 6, Q: 0.707 },
-    ],
-  },
-  {
-    id: 'vocal', name: 'Vocal', preamp: -1,
-    bands: [
-      { id: genId(), type: 'lowshelf', frequency: 80, gain: -2, Q: 0.707 },
-      { id: genId(), type: 'peaking', frequency: 250, gain: 1, Q: 1.0 },
-      { id: genId(), type: 'peaking', frequency: 1500, gain: 4, Q: 1.2 },
-      { id: genId(), type: 'peaking', frequency: 4000, gain: 3, Q: 1.0 },
-      { id: genId(), type: 'highshelf', frequency: 12000, gain: 1, Q: 0.707 },
-    ],
-  },
-  {
-    id: 'loudness', name: 'Loudness', preamp: -3,
-    bands: [
-      { id: genId(), type: 'lowshelf', frequency: 60, gain: 5, Q: 0.707 },
-      { id: genId(), type: 'peaking', frequency: 400, gain: 2, Q: 1.0 },
-      { id: genId(), type: 'peaking', frequency: 1000, gain: -1, Q: 1.0 },
-      { id: genId(), type: 'peaking', frequency: 4000, gain: 2, Q: 1.0 },
-      { id: genId(), type: 'highshelf', frequency: 12000, gain: 5, Q: 0.707 },
-    ],
-  },
-]
+const BUILT_IN_PRESETS: EQPreset[] = UMBRA_BUILTIN_ORDER.map((name) => {
+  const p = UMBRA_BUILTIN_PRESETS[name]
+  const id = name.toLowerCase().replace(/\s+/g, '-')
+  return {
+    id,
+    name,
+    preamp: 0,
+    bands: DEFAULT_FREQUENCIES.map((freq, i) => ({
+      id: genId(),
+      type: filterType(i),
+      frequency: p?.frequencies[i] ?? freq,
+      gain: p?.gains[i] ?? 0,
+      Q: p?.qs[i] ?? DEFAULT_Q,
+    })),
+  }
+})
+
 
 interface EQStore {
   // State

@@ -153,10 +153,12 @@ export function sanitizeLyricsLines(rawValue: unknown): LyricsLine[] {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue
     const record = entry as {
       timestampMs?: unknown
+      endTimestampMs?: unknown
       text?: unknown
       kind?: unknown
       words?: unknown
       furigana?: unknown
+      romanization?: unknown
       translations?: unknown
       voice?: unknown
     }
@@ -164,6 +166,7 @@ export function sanitizeLyricsLines(rawValue: unknown): LyricsLine[] {
 
     const timestampMs = normalizeTimestampMs(record.timestampMs)
     if (timestampMs === null) continue
+    const endTimestampMs = normalizeTimestampMs(record.endTimestampMs)
 
     if (record.kind === 'silence') {
       lines.push({ timestampMs, text: '', kind: 'silence' })
@@ -176,6 +179,9 @@ export function sanitizeLyricsLines(rawValue: unknown): LyricsLine[] {
     const normalizedWords = normalizeWordBoundaryWhitespace(sanitizeWords(record.words))
     const words = hasCompleteWordCoverage(text, normalizedWords) ? normalizedWords : []
     const furigana = sanitizeFurigana(record.furigana, text)
+    const romanization = typeof record.romanization === 'string' && record.romanization.trim()
+      ? record.romanization.trim()
+      : null
     const translations = sanitizeTranslations(record.translations)
     const voice = typeof record.voice === 'string' && record.voice.trim()
       ? record.voice.trim()
@@ -183,9 +189,11 @@ export function sanitizeLyricsLines(rawValue: unknown): LyricsLine[] {
 
     lines.push({
       timestampMs,
+      ...(endTimestampMs !== null && endTimestampMs > timestampMs ? { endTimestampMs } : {}),
       text,
       ...(words.length > 0 ? { words } : {}),
       ...(furigana.length > 0 ? { furigana } : {}),
+      ...(romanization ? { romanization } : {}),
       ...(translations.length > 0 ? { translations } : {}),
       ...(voice ? { voice } : {})
     })

@@ -60,6 +60,7 @@ import {
   type RootTrackColumnId
 } from '../../utils/rootTrackTable'
 import { compareTracksBySortRules } from '../../utils/trackSort'
+import type { TrackSourceType } from '../../../types/subsonic'
 import { resolveCurrentPlaybackSource } from '../../../shared/home/playbackSources'
 import { albumCardPlaybackSource, createLibraryCardPlaybackActions, getAlbumCardPlaybackState, type AlbumPlaybackTarget, type LibraryCardPlaybackSnapshot, type LibraryCardSource } from '../../utils/libraryCardPlayback'
 import CompactAlbumCard from '../library/CompactAlbumCard'
@@ -132,7 +133,7 @@ function compareNullableDuration(a: number | null | undefined, b: number | null 
 }
 
 function resolveEffectiveAddedAt(
-  track: { source_type: 'local' | 'subsonic' | 'jellyfin'; file_created_at: number | null; added_at: number }
+  track: { source_type: TrackSourceType; file_created_at: number | null; added_at: number }
 ): number {
   if (track.source_type === 'local' && typeof track.file_created_at === 'number' && Number.isFinite(track.file_created_at) && track.file_created_at > 0) {
     return track.file_created_at
@@ -141,8 +142,8 @@ function resolveEffectiveAddedAt(
 }
 
 function compareAddedAt(
-  a: { source_type: 'local' | 'subsonic' | 'jellyfin'; file_created_at: number | null; added_at: number },
-  b: { source_type: 'local' | 'subsonic' | 'jellyfin'; file_created_at: number | null; added_at: number },
+  a: { source_type: TrackSourceType; file_created_at: number | null; added_at: number },
+  b: { source_type: TrackSourceType; file_created_at: number | null; added_at: number },
   direction: SortDirection
 ): number {
   return compareWithDirection(resolveEffectiveAddedAt(a) - resolveEffectiveAddedAt(b), direction)

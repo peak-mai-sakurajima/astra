@@ -29,7 +29,7 @@ import {
   type HomeSkyTimePreference
 } from '../utils/homePreferences'
 
-export type AppView = 'home' | 'library' | 'stats' | 'graph' | 'eq' | 'settings' | 'playlist'
+export type AppView = 'home' | 'search' | 'library' | 'stats' | 'graph' | 'eq' | 'settings' | 'playlist' | 'lyrics'
 export type WaveformTimeDisplayMode = MiniPlayerTimeDisplayMode
 export type HomeGreetingTextMode = 'messages' | 'clock' | 'binary-clock' | 'off'
 export type JumpToPlayingDestination = 'smart-source' | 'library-tracks' | 'album' | 'artist' | 'queue'
@@ -52,7 +52,7 @@ export const CONTROLLER_SUPPORT_EXPERIMENT_STORAGE_KEY = 'astra-experimental-con
 export const JUMP_TO_PLAYING_DESTINATION_STORAGE_KEY = 'astra-jump-to-playing-destination-v1'
 export const DEFAULT_JUMP_TO_PLAYING_DESTINATION: JumpToPlayingDestination = 'smart-source'
 export const DEFAULT_TRANSPORT_INFO_LINE_MODE: TransportInfoLineMode = 'output'
-// §14.1.4 — persisted preference: open the Zone Display layout at launch. The session-state
+// §14.1.4 - persisted preference: open the Zone Display layout at launch. The session-state
 // `isZoneDisplayActive` derives its initial value from this OR the `--zone` launch flag, and
 // "Library" clears the session flag without touching the persisted preference.
 export const OPEN_ZONE_DISPLAY_ON_LAUNCH_STORAGE_KEY = 'astra-open-zone-display-on-launch-v1'
@@ -62,12 +62,12 @@ export const OPEN_ZONE_DISPLAY_ON_LAUNCH_STORAGE_KEY = 'astra-open-zone-display-
 // so returning users land directly on the management view.
 export const PARALLAX_EXPERIMENT_ENABLED_STORAGE_KEY = 'astra-experimental-parallax-enabled-v1'
 export const PARALLAX_SETUP_COMPLETE_STORAGE_KEY = 'astra-parallax-setup-complete-v1'
-// §14.1.4 — friendly zone name for this speaker, shown on the Zone Display (now-playing footer +
+// §14.1.4 - friendly zone name for this speaker, shown on the Zone Display (now-playing footer +
 // idle dashboard heading). Renderer-local override; empty string means "fall back to the OS
 // hostname". Persisted here (not main) since it's a display-only label for this surface.
 export const PARALLAX_ZONE_NAME_STORAGE_KEY = 'astra-parallax-zone-name-v1'
 
-const APP_VIEW_MOTION_ORDER: AppView[] = ['home', 'library', 'stats', 'graph', 'eq', 'playlist', 'settings']
+const APP_VIEW_MOTION_ORDER: AppView[] = ['home', 'search', 'library', 'stats', 'graph', 'eq', 'playlist', 'settings']
 
 export function resolveAppViewTransitionDirection(
   sourceView: AppView | null | undefined,
@@ -536,8 +536,45 @@ function persistParallaxZoneNamePreference(name: string): void {
   }
 }
 
+const RIGHT_SIDEBAR_STORAGE_KEY = 'astra:ui:right-sidebar'
+const RIGHT_SIDEBAR_TAB_STORAGE_KEY = 'astra:ui:right-sidebar-tab'
+
+function readRightSidebarPreference(): boolean {
+  try {
+    return localStorage.getItem(RIGHT_SIDEBAR_STORAGE_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+function persistRightSidebarPreference(visible: boolean): void {
+  try {
+    localStorage.setItem(RIGHT_SIDEBAR_STORAGE_KEY, visible ? '1' : '0')
+  } catch {
+    // Ignore storage failures and continue with in-memory preference.
+  }
+}
+
+function readRightSidebarTabPreference(): 'split' | 'queue' | 'lyrics' | 'specs' {
+  try {
+    const val = localStorage.getItem(RIGHT_SIDEBAR_TAB_STORAGE_KEY)
+    if (val === 'queue' || val === 'lyrics' || val === 'specs' || val === 'split') return val
+  } catch {
+    // Ignore storage failures and continue with in-memory preference.
+  }
+  return 'split'
+}
+
+function persistRightSidebarTabPreference(tab: 'split' | 'queue' | 'lyrics' | 'specs'): void {
+  try {
+    localStorage.setItem(RIGHT_SIDEBAR_TAB_STORAGE_KEY, tab)
+  } catch {
+    // Ignore storage failures and continue with in-memory preference.
+  }
+}
+
 function readLaunchInZoneModeFlag(): boolean {
-  // §14.1.4 — `--zone` launch flag (forwarded by main as `electronAPI.parallax.launchInZoneMode`).
+  // §14.1.4 - `--zone` launch flag (forwarded by main as `electronAPI.parallax.launchInZoneMode`).
   // Single-launch override; does NOT mutate the persisted preference.
   try {
     return window.electronAPI?.parallax?.launchInZoneMode === true
@@ -580,6 +617,8 @@ interface UIStore {
   viewForwardHistory: AppView[]
   showQueue: boolean
   showInfoSidebar: boolean
+  showRightSidebar: boolean
+  rightSidebarTab: 'split' | 'queue' | 'lyrics' | 'specs'
   showPipelineShelf: boolean
   showLyricsShelf: boolean
   lyricsShelfExpanded: boolean
@@ -609,6 +648,7 @@ interface UIStore {
   playlistNavigationRestoreRequest: PlaylistNavigationRestoreRequest | null
   isQuickLaunchOpen: boolean
   pendingLibrarySearchQuery: string | null
+  pendingOnlineSearchQuery: string | null
   pendingSettingsSection: SettingsSectionId | null
   trackDrag: TrackDragState | null
   trackDragCommittedNavigation: TrackDragCommittedNavigation | null
@@ -623,6 +663,9 @@ interface UIStore {
   toggleQueue: () => void
   setQueueVisible: (visible: boolean) => void
   toggleInfoSidebar: () => void
+  toggleRightSidebar: () => void
+  setRightSidebarVisible: (visible: boolean) => void
+  setRightSidebarTab: (tab: 'split' | 'queue' | 'lyrics' | 'specs') => void
   togglePipelineShelf: () => void
   toggleLyricsShelf: () => void
   setLyricsShelfExpanded: (expanded: boolean) => void
@@ -677,6 +720,8 @@ interface UIStore {
   toggleQuickLaunch: () => void
   setPendingLibrarySearchQuery: (query: string | null) => void
   consumePendingLibrarySearchQuery: () => string | null
+  setPendingOnlineSearchQuery: (query: string | null) => void
+  consumePendingOnlineSearchQuery: () => string | null
   setPendingSettingsSection: (section: SettingsSectionId | null) => void
   consumePendingSettingsSection: () => SettingsSectionId | null
   startTrackDrag: (
@@ -709,6 +754,8 @@ export const useUIStore = create<UIStore>((set, get) => ({
   viewForwardHistory: [],
   showQueue: false,
   showInfoSidebar: false,
+  showRightSidebar: readRightSidebarPreference(),
+  rightSidebarTab: readRightSidebarTabPreference(),
   showPipelineShelf: false,
   showLyricsShelf: false,
   lyricsShelfExpanded: false,
@@ -738,6 +785,7 @@ export const useUIStore = create<UIStore>((set, get) => ({
   playlistNavigationRestoreRequest: null,
   isQuickLaunchOpen: false,
   pendingLibrarySearchQuery: null,
+  pendingOnlineSearchQuery: null,
   pendingSettingsSection: null,
   trackDrag: null,
   trackDragCommittedNavigation: null,
@@ -842,6 +890,20 @@ export const useUIStore = create<UIStore>((set, get) => ({
   toggleQueue: () => set((s) => ({ showQueue: !s.showQueue })),
   setQueueVisible: (visible) => set((state) => state.showQueue === visible ? state : { showQueue: visible }),
   toggleInfoSidebar: () => set((s) => ({ showInfoSidebar: !s.showInfoSidebar })),
+  toggleRightSidebar: () => set((s) => {
+    const next = !s.showRightSidebar
+    persistRightSidebarPreference(next)
+    return { showRightSidebar: next }
+  }),
+  setRightSidebarVisible: (visible) => set((state) => {
+    if (state.showRightSidebar === visible) return state
+    persistRightSidebarPreference(visible)
+    return { showRightSidebar: visible }
+  }),
+  setRightSidebarTab: (tab) => {
+    persistRightSidebarTabPreference(tab)
+    set({ rightSidebarTab: tab })
+  },
   togglePipelineShelf: () => set((s) => ({ showPipelineShelf: !s.showPipelineShelf })),
   toggleLyricsShelf: () => set((s) => {
     if (s.showLyricsShelf) {
@@ -1096,6 +1158,14 @@ export const useUIStore = create<UIStore>((set, get) => ({
     }
     return query
   },
+  setPendingOnlineSearchQuery: (query) => set({ pendingOnlineSearchQuery: query }),
+  consumePendingOnlineSearchQuery: () => {
+    const query = get().pendingOnlineSearchQuery
+    if (query !== null) {
+      set({ pendingOnlineSearchQuery: null })
+    }
+    return query
+  },
   setPendingSettingsSection: (section) => set({ pendingSettingsSection: section }),
   consumePendingSettingsSection: () => {
     const section = get().pendingSettingsSection
@@ -1202,12 +1272,20 @@ export const useUIStore = create<UIStore>((set, get) => ({
   },
   restoreSession: (snapshot) => {
     const showLyricsShelf = Boolean(snapshot.showLyricsShelf)
+    if (snapshot.showRightSidebar !== undefined) {
+      persistRightSidebarPreference(Boolean(snapshot.showRightSidebar))
+    }
+    if (snapshot.rightSidebarTab) {
+      persistRightSidebarTabPreference(snapshot.rightSidebarTab)
+    }
     set({
       activeView: normalizeAppView(snapshot.activeView),
       viewBackHistory: [],
       viewForwardHistory: [],
       showQueue: Boolean(snapshot.showQueue),
       showInfoSidebar: Boolean(snapshot.showInfoSidebar),
+      showRightSidebar: snapshot.showRightSidebar !== undefined ? Boolean(snapshot.showRightSidebar) : readRightSidebarPreference(),
+      rightSidebarTab: snapshot.rightSidebarTab || readRightSidebarTabPreference(),
       showPipelineShelf: Boolean(snapshot.showPipelineShelf),
       showLyricsShelf,
       lyricsShelfExpanded: showLyricsShelf && Boolean(snapshot.lyricsShelfExpanded),
@@ -1215,6 +1293,7 @@ export const useUIStore = create<UIStore>((set, get) => ({
       isFullscreen: false,
       isQuickLaunchOpen: false,
       pendingLibrarySearchQuery: null,
+      pendingOnlineSearchQuery: null,
       pendingSettingsSection: null,
       playlistNavigationRestoreRequest: null,
       collectionQueueMenu: null,

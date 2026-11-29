@@ -120,7 +120,8 @@ test('Python playlist generator searches, creates, and fills one bounded playlis
     }
     res.writeHead(404).end()
   }, async (baseUrl) => {
-    const result = await run('python3', [
+    const pythonExecutable = process.platform === 'win32' ? 'python' : 'python3'
+    const result = await run(pythonExecutable, [
       'playlist-generator.py',
       'Generated',
       'Alpha',

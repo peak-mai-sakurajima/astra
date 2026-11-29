@@ -9,6 +9,8 @@ import QueuePanelBoundary from './components/queue/QueuePanelBoundary'
 import TrackDragRuntime from './components/drag/TrackDragRuntime'
 import CollectionQueueContextMenu from './components/queue/CollectionQueueContextMenu'
 import InfoSidebar from './components/layout/InfoSidebar'
+import RightSidebar from './components/layout/RightSidebar'
+import SidebarErrorBoundary from './components/layout/SidebarErrorBoundary'
 import FullscreenMode from './components/layout/FullscreenMode'
 import ZoneDisplay from './components/layout/ZoneDisplay'
 import QuickLaunchPalette from './components/layout/QuickLaunchPalette'
@@ -30,6 +32,7 @@ import TrackIntegrityResultModal from './components/library/TrackIntegrityResult
 import MetadataEditorPanel from './components/metadata/MetadataEditorPanel'
 import LyricsEditorPanel from './components/lyrics/LyricsEditorPanel'
 import SignalShareModal from './components/signal/SignalShareModal'
+import SlowedReverbPanel from './components/audio/SlowedReverbPanel'
 import { useUIStore } from './stores/uiStore'
 import { useLibraryStore } from './stores/libraryStore'
 import { useRatingsStore } from './stores/ratingsStore'
@@ -218,19 +221,32 @@ function App() {
 
   const showQueue = useUIStore((s) => s.showQueue)
   const showInfoSidebar = useUIStore((s) => s.showInfoSidebar)
+  const showRightSidebar = useUIStore((s) => s.showRightSidebar)
   const isAnalyzerEditMode = useUIStore((s) => s.isAnalyzerEditMode)
   const isAnalyzerRackVisible = useUIStore((s) => s.isAnalyzerRackVisible)
   const showAnalyzerRack = useUIStore((s) => s.showAnalyzerRack)
   const hideAnalyzerRack = useUIStore((s) => s.hideAnalyzerRack)
   const isFullscreen = useUIStore((s) => s.isFullscreen)
   const isZoneDisplayActive = useUIStore((s) => s.isZoneDisplayActive)
+  const activeView = useUIStore((s) => s.activeView)
   const analyzerHeightPx = useUIStore((s) => s.analyzerHeightPx)
   const uiScalePercent = useUIStore((s) => s.uiScalePercent)
   const [analyzerHeightPreviewPx, setAnalyzerHeightPreviewPx] = useState<number | null>(null)
   const [isCollapseToggleNearby, setIsCollapseToggleNearby] = useState(false)
   const queuePresence = usePresence(showQueue)
   const infoSidebarPresence = usePresence(showInfoSidebar)
+  const rightSidebarPresence = usePresence(showRightSidebar)
   const fullscreenPresence = usePresence(isFullscreen, 180)
+  const currentTrackPath = usePlayerStore((state) => state.currentTrack?.path)
+  const currentTrackTitle = usePlayerStore((state) => state.currentTrack?.title)
+  const currentTrackArtist = usePlayerStore((state) => state.currentTrack?.artist)
+
+  useEffect(() => {
+    if (!currentTrackPath) return
+    const track = usePlayerStore.getState().currentTrack
+    if (!track) return
+    usePlayerStore.getState().hydrateTrackMetadata(track)
+  }, [currentTrackPath, currentTrackTitle, currentTrackArtist])
 
   const appStyle = useMemo(() => {
     const uiScale = uiScalePercent / 100
@@ -267,8 +283,14 @@ function App() {
       setIsCollapseToggleNearby((currentValue) => currentValue === nextValue ? currentValue : nextValue)
     }
 
-    const handlePointerMove = (event: PointerEvent) => {
-      if (event.pointerType !== 'mouse') {
+    let pendingMoveFrame = 0
+    let latestEvent: PointerEvent | null = null
+
+    const evaluatePointerMove = () => {
+      pendingMoveFrame = 0
+      const event = latestEvent
+      latestEvent = null
+      if (!event || event.pointerType !== 'mouse') {
         updateNearbyState(false)
         return
       }
@@ -303,23 +325,45 @@ function App() {
       updateNearbyState(isNearToggle)
     }
 
+    const handlePointerMove = (event: PointerEvent) => {
+      if (event.pointerType !== 'mouse') {
+        latestEvent = null
+        if (pendingMoveFrame !== 0) {
+          window.cancelAnimationFrame(pendingMoveFrame)
+          pendingMoveFrame = 0
+        }
+        updateNearbyState(false)
+        return
+      }
+      latestEvent = event
+      if (pendingMoveFrame === 0) {
+        pendingMoveFrame = window.requestAnimationFrame(evaluatePointerMove)
+      }
+    }
+
     const handleWindowBlur = () => {
+      latestEvent = null
+      if (pendingMoveFrame !== 0) {
+        window.cancelAnimationFrame(pendingMoveFrame)
+        pendingMoveFrame = 0
+      }
       updateNearbyState(false)
     }
 
-    window.addEventListener('pointermove', handlePointerMove)
+    window.addEventListener('pointermove', handlePointerMove, { passive: true })
     window.addEventListener('blur', handleWindowBlur)
 
     return () => {
+      if (pendingMoveFrame !== 0) window.cancelAnimationFrame(pendingMoveFrame)
       window.removeEventListener('pointermove', handlePointerMove)
       window.removeEventListener('blur', handleWindowBlur)
     }
   }, [isAnalyzerEditMode, isAnalyzerRackVisible])
 
-  // §22 Commit 2 — expose the calibration runner on `window.parallaxCalibration` so the
+  // §22 Commit 2 - expose the calibration runner on `window.parallaxCalibration` so the
   // Windows-side validation pass can invoke it from devtools without needing UI. Commit 3 will
   // add the Settings dev-mode button. Dedicated AudioContext keeps calibration isolated from
-  // the main playback engine — the measurement still captures the same OS render-endpoint
+  // the main playback engine - the measurement still captures the same OS render-endpoint
   // bias because every WebAudio context on a device shares the same downstream mixer path.
   useEffect(() => {
     const w = window as unknown as {
@@ -364,7 +408,7 @@ function App() {
         }
         const startResult = api.start()
         console.log('[loopbackDiag] start:', startResult)
-        console.log(`[loopbackDiag] capturing for ${durationMs} ms — PLAY MUSIC IN ASTRA NOW`)
+        console.log(`[loopbackDiag] capturing for ${durationMs} ms - PLAY MUSIC IN ASTRA NOW`)
         await new Promise((r) => setTimeout(r, durationMs))
         const segs = api.drain()
         let nonZero = 0
@@ -528,7 +572,7 @@ function App() {
     }
   }, [])
 
-  // §14.1.4 — Zone Display takes over the entire window when active. Normal shell suppressed.
+  // §14.1.4 - Zone Display takes over the entire window when active. Normal shell suppressed.
   // Init effects above still run (theme, library, parallax, etc) so the store/IPC plumbing is
   // identical between the two modes. UI-scale wrapper kept so zone display obeys --ui-scale.
   if (isZoneDisplayActive) {
@@ -547,7 +591,7 @@ function App() {
       <RuntimeBridges />
       <ActiveViewEligibilityGuard />
       <div
-        className={`app ${isAnalyzerEditMode ? 'is-analyzer-editing' : ''}`.trim()}
+        className={`app ${isAnalyzerEditMode ? 'is-analyzer-editing' : ''} ${activeView === 'lyrics' ? 'is-lyrics-view' : ''}`.trim()}
       >
         <TitleBar />
         {isAnalyzerRackVisible && (
@@ -621,6 +665,17 @@ function App() {
                 <InfoSidebar />
               </div>
             )}
+            {rightSidebarPresence.shouldRender && (
+              <div
+                className="right-sidebar-presence"
+                data-presence={rightSidebarPresence.phase}
+                aria-hidden={rightSidebarPresence.phase === 'exiting'}
+              >
+                <SidebarErrorBoundary>
+                  <RightSidebar />
+                </SidebarErrorBoundary>
+              </div>
+            )}
           </div>
         </div>
         <TransportBar />
@@ -643,6 +698,7 @@ function App() {
           </>
         )}
         <SignalShareModal />
+        <SlowedReverbPanel />
         <CollectionQueueContextMenu />
         <TrackDragRuntime />
         {fullscreenPresence.shouldRender && <FullscreenMode presencePhase={fullscreenPresence.phase} />}

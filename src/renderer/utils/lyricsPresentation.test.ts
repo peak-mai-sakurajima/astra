@@ -4,6 +4,7 @@ import {
   DEFAULT_LYRICS_BODY_COPY,
   findActiveSyncedLineIndex,
   getCompactSyncedLyricsLineHeights,
+  getCompensatedLyricsTime,
   getLyricsLineSeekTimeSeconds,
   getLyricsMetaChipText,
   getPreferredLyricsTranslation,
@@ -52,6 +53,24 @@ test('getLyricsLineSeekTimeSeconds rejects invalid lyric timestamps', () => {
 test('getLyricsLineSeekTimeSeconds ignores invalid or negative delay compensation', () => {
   assert.equal(getLyricsLineSeekTimeSeconds(42_500, 180, Number.NaN), 42.5)
   assert.equal(getLyricsLineSeekTimeSeconds(42_500, 180, -250), 42.5)
+})
+
+test('getCompensatedLyricsTime shifts lyric time by the shared sync offset', () => {
+  assert.equal(getCompensatedLyricsTime(42.5, 180, 0, 0.5), 43)
+  assert.equal(getCompensatedLyricsTime(42.5, 180, 0, -0.5), 42)
+  assert.equal(getCompensatedLyricsTime(42.5, 180, 250, 0.5), 42.75)
+  assert.equal(getCompensatedLyricsTime(0.2, 180, 0, -0.5), 0)
+})
+
+test('getCompensatedLyricsTime ignores an invalid sync offset', () => {
+  assert.equal(getCompensatedLyricsTime(42.5, 180, 0, Number.NaN), 42.5)
+})
+
+test('getLyricsLineSeekTimeSeconds subtracts the shared sync offset', () => {
+  assert.equal(getLyricsLineSeekTimeSeconds(42_500, 180, 0, 0.5), 42)
+  assert.equal(getLyricsLineSeekTimeSeconds(42_500, 180, 250, 0.5), 42.25)
+  assert.equal(getLyricsLineSeekTimeSeconds(42_500, 180, 0, -0.5), 43)
+  assert.equal(getLyricsLineSeekTimeSeconds(0, 180, 0, 0.5), 0)
 })
 
 test('findActiveSyncedLineIndex returns -1 before the first synced line', () => {
@@ -233,6 +252,13 @@ test('getLyricsSourceLabel labels XLRC and manual XLRC sources', () => {
   assert.equal(getLyricsSourceLabel('xlrcdb', 'xlrc'), 'XLRCDB')
   assert.equal(getLyricsSourceLabel('manual', 'xlrc'), 'Manual XLRC')
   assert.equal(getLyricsSourceLabel('manual', 'lrc'), 'Manual')
+})
+
+test('getLyricsSourceLabel labels Sorona chain providers', () => {
+  assert.equal(getLyricsSourceLabel('binimum', 'lrc'), 'BiniLyrics (Synced)')
+  assert.equal(getLyricsSourceLabel('binimum', 'plain'), 'BiniLyrics')
+  assert.equal(getLyricsSourceLabel('unison', 'lrc'), 'Unison (Synced)')
+  assert.equal(getLyricsSourceLabel('unison', 'plain'), 'Unison')
 })
 
 test('resolveLyricsBodyState presents provider unavailable as a non-error not-found state', () => {

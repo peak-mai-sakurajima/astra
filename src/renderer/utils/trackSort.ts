@@ -1,3 +1,4 @@
+import type { TrackSourceType } from '../../types/subsonic'
 import { compareBaseLocaleText } from './localeSort'
 import { compareTrackPlayCounts } from './trackPlayCountSort'
 import type { TrackSortDirection, TrackSortRule } from './rootTrackTable'
@@ -13,7 +14,7 @@ export interface TrackSortRecord {
   musical_key?: string | null
   format?: string | null
   duration?: number | null
-  source_type: 'local' | 'subsonic' | 'jellyfin'
+  source_type: TrackSourceType
   file_created_at: number | null
   added_at: number
   play_count: number

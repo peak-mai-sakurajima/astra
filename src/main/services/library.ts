@@ -167,7 +167,7 @@ const AUDIO_EXTENSIONS = new Set([
   '.mp3', '.flac', '.wav', '.ogg', '.aac', '.m4a',
   '.opus', '.wma', '.aiff', '.alac', '.ape', '.wv',
   // Eclipsa Audio: standalone IAMF bitstreams, and IAMF-in-MP4 (only .mp4
-  // files with an IAMF audio track are indexed — see extractMetadata).
+  // files with an IAMF audio track are indexed - see extractMetadata).
   '.iamf', '.mp4'
 ])
 
@@ -439,7 +439,7 @@ export interface FolderSubdirectoryEntry {
 }
 
 export type LyricsCacheStatus = 'hit' | 'not_found'
-export type LyricsCacheSource = 'embedded' | 'lrclib' | 'xlrcdb'
+export type LyricsCacheSource = 'embedded' | 'lrclib' | 'xlrcdb' | 'binimum' | 'unison' | 'blyrics' | 'youtube'
 
 export interface LyricsCacheEntry {
   trackPath: string
@@ -447,6 +447,7 @@ export interface LyricsCacheEntry {
   status: LyricsCacheStatus
   source: LyricsCacheSource
   provider: LyricsProvider | null
+  sourceKey?: string | null
   format: LyricsFormat
   plainLyrics: string | null
   syncedLyrics: string | null
@@ -460,6 +461,7 @@ export interface LyricsCacheUpsertInput {
   status: LyricsCacheStatus
   source: LyricsCacheSource
   provider: LyricsProvider | null
+  sourceKey?: string | null
   plainLyrics: string | null
   syncedLyrics: string | null
   syncedLines: LyricsLine[]
@@ -2357,12 +2359,18 @@ export async function initDatabase(): Promise<void> {
       status TEXT NOT NULL,
       source TEXT NOT NULL,
       provider TEXT,
+      source_key TEXT,
       plain_lyrics TEXT,
       synced_lyrics TEXT,
       synced_lines_json TEXT NOT NULL,
       updated_at INTEGER NOT NULL
     )
   `)
+  try {
+    db.run('ALTER TABLE lyrics_cache ADD COLUMN source_key TEXT')
+  } catch {
+    // Column already exists
+  }
 
   db.run(`
     CREATE TRIGGER IF NOT EXISTS trg_lyrics_cache_cleanup
@@ -3491,7 +3499,7 @@ function moveTrackChildRows(oldPath: string, newPath: string): void {
   for (const table of UNIQUE_TRACK_PATH_KEYED_TABLES) {
     db.run(`UPDATE OR IGNORE ${table} SET track_path = ? WHERE track_path = ?`, [newPath, oldPath])
     // Leftovers exist only when the target path already had a row (PK/UNIQUE
-    // conflict) — the surviving path's data wins.
+    // conflict) - the surviving path's data wins.
     db.run(`DELETE FROM ${table} WHERE track_path = ?`, [oldPath])
   }
   moveHomeTrackSource(oldPath, newPath)
@@ -4087,7 +4095,58 @@ export function getTrackByPath(trackPath: string): DbTrack | null {
     WHERE t.path = ?
     LIMIT 1
   `, [trackPath]) ?? null
-  return row ? attachAlbumIdentityKeys([row])[0] ?? null : null
+  if (row) {
+    return attachAlbumIdentityKeys([row])[0] ?? null
+  }
+
+  const isOnline = trackPath.startsWith('apple_music://') ||
+    trackPath.startsWith('am-') ||
+    trackPath.startsWith('youtube_music://') ||
+    trackPath.startsWith('ytm-') ||
+    trackPath.startsWith('network://') ||
+    trackPath.startsWith('http://') ||
+    trackPath.startsWith('https://')
+  if (isOnline) {
+    const sessionRow = db.get<{
+      track_path: string
+      title: string
+      artist: string
+      album: string
+      album_artist: string | null
+      album_identity_key: string | null
+      artwork_hash: string | null
+      source_type: string
+      duration_seconds: number
+    }>(`
+      SELECT track_path, title, artist, album, album_artist, album_identity_key, artwork_hash, source_type, duration_seconds
+      FROM listening_sessions
+      WHERE track_path = ?
+      ORDER BY id DESC
+      LIMIT 1
+    `, [trackPath])
+    if (sessionRow) {
+      const derivedArtist = sessionRow.artist || 'Unknown Artist'
+      const derivedAlbum = sessionRow.album || 'Unknown Album'
+      return {
+        id: 0,
+        path: sessionRow.track_path,
+        title: sessionRow.title || 'Unknown Title',
+        artist: derivedArtist,
+        album: derivedAlbum,
+        album_artist: sessionRow.album_artist || derivedArtist,
+        album_identity_key: sessionRow.album_identity_key || `${normalizeKey(derivedArtist)}\u0000${normalizeKey(derivedAlbum)}`,
+        artwork_hash: sessionRow.artwork_hash,
+        source_type: sessionRow.source_type || 'network',
+        duration: sessionRow.duration_seconds || 0,
+        play_count: 1,
+        format: 'stream',
+        created_at: 0,
+        updated_at: 0
+      } as any
+    }
+  }
+
+  return null
 }
 
 export function getTrackById(trackId: number): DbTrack | null {
@@ -4550,12 +4609,21 @@ function normalizeLyricsCacheStatus(value: unknown): LyricsCacheStatus | null {
 
 function normalizeLyricsCacheSource(value: unknown): LyricsCacheSource | null {
   if (value === 'embedded' || value === 'lrclib' || value === 'xlrcdb') return value
+  if (value === 'binimum' || value === 'unison') return value
+  if (value === 'blyrics' || value === 'youtube') return value
   return null
 }
 
 function normalizeLyricsCacheProvider(value: unknown): LyricsProvider | null {
   if (value === 'lrclib') return 'lrclib'
   if (value === 'xlrcdb') return 'xlrcdb'
+  if (value === 'binimum') return 'binimum'
+  if (value === 'unison') return 'unison'
+  if (value === 'blyrics') return 'blyrics'
+  if (value === 'youtube') return 'youtube'
+  if (value === 'qq') return 'qq'
+  if (value === 'kugou') return 'kugou'
+  if (value === 'musixmatch') return 'musixmatch'
   return null
 }
 
@@ -4592,6 +4660,9 @@ function inferLyricsFormat(entry: {
 }): LyricsFormat {
   const hasSyncedLyrics = entry.syncedLyrics !== null || entry.syncedLines.length > 0
   if (entry.source === 'xlrcdb') return hasSyncedLyrics ? 'xlrc' : 'plain'
+  if (entry.source === 'binimum' || entry.source === 'unison' || entry.source === 'blyrics' || entry.source === 'youtube') {
+    return hasSyncedLyrics ? 'lrc' : 'plain'
+  }
   if (entry.source === 'lrclib' || entry.source === 'embedded') {
     return hasSyncedLyrics ? 'lrc' : 'plain'
   }
@@ -4626,6 +4697,7 @@ export function getLyricsCache(trackPath: string, metadataSignature: string): Ly
       status,
       source,
       provider,
+      source_key,
       plain_lyrics,
       synced_lyrics,
       synced_lines_json,
@@ -4654,6 +4726,7 @@ export function getLyricsCache(trackPath: string, metadataSignature: string): Ly
     status: normalizedStatus,
     source: normalizedSource,
     provider: normalizeLyricsCacheProvider(row.provider),
+    sourceKey: toText(row.source_key),
     format: inferLyricsFormat({ source: normalizedSource, syncedLyrics, syncedLines }),
     plainLyrics,
     syncedLyrics,
@@ -4672,16 +4745,18 @@ export async function upsertLyricsCache(entry: LyricsCacheUpsertInput): Promise<
       status,
       source,
       provider,
+      source_key,
       plain_lyrics,
       synced_lyrics,
       synced_lines_json,
       updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(track_path) DO UPDATE SET
       metadata_signature = excluded.metadata_signature,
       status = excluded.status,
       source = excluded.source,
       provider = excluded.provider,
+      source_key = excluded.source_key,
       plain_lyrics = excluded.plain_lyrics,
       synced_lyrics = excluded.synced_lyrics,
       synced_lines_json = excluded.synced_lines_json,
@@ -4692,6 +4767,7 @@ export async function upsertLyricsCache(entry: LyricsCacheUpsertInput): Promise<
       entry.status,
       entry.source,
       entry.provider,
+      entry.sourceKey ?? null,
       entry.plainLyrics,
       entry.syncedLyrics,
       JSON.stringify(sanitizeLyricsLines(entry.syncedLines)),
@@ -5083,6 +5159,59 @@ export function getTracksByPaths(trackPaths: readonly string[] | null | undefine
 
     const rows = readEffectiveTrackRowsByPaths(requestedPaths)
     const tracksByPath = new Map(attachAlbumIdentityKeys(rows).map((track) => [track.path, track]))
+
+    const missingPaths = requestedPaths.filter((p) => !tracksByPath.has(p))
+    if (missingPaths.length > 0) {
+      for (const p of missingPaths) {
+        const isOnline = p.startsWith('apple_music://') ||
+          p.startsWith('am-') ||
+          p.startsWith('youtube_music://') ||
+          p.startsWith('ytm-') ||
+          p.startsWith('network://') ||
+          p.startsWith('http://') ||
+          p.startsWith('https://')
+        if (!isOnline) continue
+        const sessionRow = db.get<{
+          track_path: string
+          title: string
+          artist: string
+          album: string
+          album_artist: string | null
+          album_identity_key: string | null
+          artwork_hash: string | null
+          source_type: string
+          duration_seconds: number
+        }>(`
+          SELECT track_path, title, artist, album, album_artist, album_identity_key, artwork_hash, source_type, duration_seconds
+          FROM listening_sessions
+          WHERE track_path = ?
+          ORDER BY id DESC
+          LIMIT 1
+        `, [p])
+        if (sessionRow) {
+          const derivedArtist = sessionRow.artist || 'Unknown Artist'
+          const derivedAlbum = sessionRow.album || 'Unknown Album'
+          tracksByPath.set(p, {
+            id: 0,
+            path: sessionRow.track_path,
+            title: sessionRow.title || 'Unknown Title',
+            artist: derivedArtist,
+            album: derivedAlbum,
+            album_artist: sessionRow.album_artist || derivedArtist,
+            album_identity_key: sessionRow.album_identity_key || `${normalizeKey(derivedArtist)}\u0000${normalizeKey(derivedAlbum)}`,
+            artwork_hash: sessionRow.artwork_hash,
+            source_type: sessionRow.source_type || 'network',
+            duration: sessionRow.duration_seconds || 0,
+            play_count: 1,
+            format: 'stream',
+            is_available: 1,
+            created_at: 0,
+            updated_at: 0
+          } as any)
+        }
+      }
+    }
+
     const tracks: DbTrack[] = []
     for (const trackPath of requestedPaths) {
       const track = tracksByPath.get(trackPath)
@@ -5964,7 +6093,7 @@ function resolveHomePlaylistSource(
 
 function upsertHomePlaybackSource(source: PlaybackSourceContext, trackId: number | null, playedAt: number): void {
   if (!db) return
-  const key = source.type === 'track' ? `track:${trackId}` : playbackSourceKey(source)
+  const key = source.type === 'track' ? (trackId !== null ? `track:${trackId}` : `track:${source.trackPath}`) : playbackSourceKey(source)
   db.run(`
     INSERT INTO home_playback_sources (source_key, source_json, track_id, last_played_at)
     VALUES (?, ?, ?, ?)
@@ -7095,7 +7224,7 @@ interface ExistingTrackScanRow extends ExistingTrackScanState {
 
 // Find the DB row for a scanned file among case-fold-equal candidates. A
 // stored path whose casing differs from disk (folder renamed, #180) is
-// repaired in place — and pre-existing case-variant duplicates are merged —
+// repaired in place - and pre-existing case-variant duplicates are merged -
 // but only for rows proven to reference this physical file: same inode
 // (case-insensitive FS) or a path that no longer resolves. A candidate with a
 // different inode is a genuinely distinct file on a case-sensitive volume and
@@ -8244,8 +8373,8 @@ export async function readMp4MoovBox(filePath: string): Promise<Uint8Array | nul
   }
 }
 
-// IAMF (Eclipsa) sources: music-metadata cannot parse them — and a throw
-// inside extractMetadata drops the file from the library entirely — so
+// IAMF (Eclipsa) sources: music-metadata cannot parse them - and a throw
+// inside extractMetadata drops the file from the library entirely - so
 // metadata comes from the container (OBU walker / moov) plus filename and
 // folder-artwork fallbacks.
 async function buildIamfTrackMetadata(
@@ -8276,7 +8405,7 @@ async function buildIamfTrackMetadata(
     sampleRate: info.sampleRate,
     bitDepth: null,
     bitrate: null,
-    // The decoder always materializes 7.1.4 — this is what byte-budget
+    // The decoder always materializes 7.1.4 - this is what byte-budget
     // estimates and the channels indicator should see.
     channels: 12,
     codec: 'iamf',
@@ -8320,7 +8449,7 @@ async function extractMetadata(
   if (extension === '.mp4') {
     const moov = await readMp4MoovBox(filePath)
     if (!moov || !mp4HasIamfTrack(moov)) {
-      // Deliberate: .mp4 is only indexed when it carries an IAMF track —
+      // Deliberate: .mp4 is only indexed when it carries an IAMF track -
       // plain video files must not enter the music library. (Throwing keeps
       // today's behavior: the scanner counts an error and skips the file.)
       throw new Error('.mp4 without an IAMF audio track is not indexed as music')
@@ -8444,7 +8573,7 @@ function getBackfillCandidatePaths(options: {
   }
 
   // IAMF rows always have null codec_profile etc. and ffprobe can't fill
-  // them in — keep them out of the backfill queue permanently.
+  // them in - keep them out of the backfill queue permanently.
   let sql = `SELECT path FROM tracks WHERE source_type = 'local' AND COALESCE(is_iamf, 0) = 0 AND (${candidateClauses.join(' OR ')})`
   const params: unknown[] = []
   if (options.folderPath) {
@@ -9646,7 +9775,7 @@ export function getListeningHistoryStatus(): ListeningHistoryStatus {
 /**
  * Seeds the per-origin breakdown from the counts a library already had. Everything recorded
  * before this table existed necessarily came from this install, so it all lands under the
- * local origin. Runs once — the flag matters because a later import writes foreign origin
+ * local origin. Runs once - the flag matters because a later import writes foreign origin
  * rows, and re-running would fold those into the local total.
  */
 function backfillTrackPlayOrigins(): void {
@@ -9684,10 +9813,12 @@ function recordLocalPlayOrigin(trackPath: string, playedAt: number): void {
 
 function qualifyListeningSession(track: DbTrack, sourcePlaylistId: number | null, qualifiedAt: number): void {
   if (!db) return
-  db.run(
-    'UPDATE tracks SET play_count = play_count + 1, last_played_at = ? WHERE id = ?',
-    [qualifiedAt, track.id]
-  )
+  if (track.id !== null && track.id !== undefined && track.id > 0) {
+    db.run(
+      'UPDATE tracks SET play_count = play_count + 1, last_played_at = ? WHERE id = ?',
+      [qualifiedAt, track.id]
+    )
+  }
   recordLocalPlayOrigin(track.path, qualifiedAt)
   db.run('INSERT INTO recently_played (track_path, played_at) VALUES (?, ?)', [track.path, qualifiedAt])
   db.run(`
@@ -9736,7 +9867,41 @@ export async function checkpointListeningSession(
     return { accepted: false, qualifiedNow: false, status }
   }
 
-  const track = getTrackByPath(trackPath)
+  let track = getTrackByPath(trackPath)
+  if (!track) {
+    const isOnline = trackPath.startsWith('apple_music://') ||
+      trackPath.startsWith('am-') ||
+      trackPath.startsWith('youtube_music://') ||
+      trackPath.startsWith('ytm-') ||
+      trackPath.startsWith('network://') ||
+      trackPath.startsWith('http://') ||
+      trackPath.startsWith('https://')
+    if (isOnline || checkpoint.title) {
+      const derivedArtist = checkpoint.artist || 'Unknown Artist'
+      const derivedAlbum = checkpoint.album || 'Unknown Album'
+      const derivedSourceType = checkpoint.sourceType || (
+        trackPath.startsWith('apple_music://') || trackPath.startsWith('am-') ? 'apple_music' :
+        trackPath.startsWith('youtube_music://') || trackPath.startsWith('ytm-') ? 'youtube_music' : 'network'
+      )
+      track = {
+        id: null as any,
+        path: trackPath,
+        title: checkpoint.title || 'Unknown Title',
+        artist: derivedArtist,
+        album: derivedAlbum,
+        album_artist: derivedArtist,
+        album_identity_key: `${normalizeKey(derivedArtist)}\u0000${normalizeKey(derivedAlbum)}`,
+        artwork_hash: null,
+        source_type: derivedSourceType,
+        duration: finiteNonNegative(checkpoint.trackDurationSeconds),
+        play_count: 0,
+        format: checkpoint.audioFormat || 'stream',
+        created_at: Date.now(),
+        updated_at: Date.now()
+      } as any
+    }
+  }
+
   if (!track) {
     return { accepted: false, qualifiedNow: false, status }
   }
@@ -9773,6 +9938,77 @@ export async function checkpointListeningSession(
        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
        ON CONFLICT(generation, session_key) DO UPDATE SET
          track_id = excluded.track_id,
+         title = CASE
+           WHEN (
+             listening_sessions.title IS NULL
+             OR listening_sessions.title = ''
+             OR listening_sessions.title = listening_sessions.track_path
+             OR (listening_sessions.title <> '' AND listening_sessions.title NOT GLOB '*[^0-9]*')
+             OR listening_sessions.title IN ('Apple Music Track', 'YouTube Music Track', 'Unknown Track', 'Unknown Title')
+             OR listening_sessions.artist IN ('Unknown Artist', 'Apple Music', 'YouTube Music')
+           )
+           AND excluded.title IS NOT NULL
+           AND excluded.title <> ''
+           AND excluded.title <> excluded.track_path
+           AND excluded.title GLOB '*[^0-9]*'
+           AND excluded.title NOT IN ('Apple Music Track', 'YouTube Music Track', 'Unknown Track', 'Unknown Title')
+           THEN excluded.title
+           ELSE listening_sessions.title
+         END,
+         artist = CASE
+           WHEN (
+             listening_sessions.artist IS NULL
+             OR listening_sessions.artist = ''
+             OR listening_sessions.artist IN ('Unknown Artist', 'Apple Music', 'YouTube Music')
+           )
+           AND excluded.artist IS NOT NULL
+           AND excluded.artist <> ''
+           AND excluded.artist NOT IN ('Unknown Artist', 'Apple Music', 'YouTube Music')
+           THEN excluded.artist
+           ELSE listening_sessions.artist
+         END,
+         album = CASE
+           WHEN (
+             listening_sessions.album IS NULL
+             OR listening_sessions.album = ''
+             OR listening_sessions.album = 'Unknown Album'
+           )
+           AND excluded.album IS NOT NULL
+           AND excluded.album <> ''
+           AND excluded.album <> 'Unknown Album'
+           THEN excluded.album
+           ELSE listening_sessions.album
+         END,
+         album_artist = CASE
+           WHEN (
+             listening_sessions.album_artist IS NULL
+             OR listening_sessions.album_artist = ''
+             OR listening_sessions.album_artist IN ('Unknown Artist', 'Apple Music', 'YouTube Music')
+           )
+           AND excluded.album_artist IS NOT NULL
+           AND excluded.album_artist <> ''
+           AND excluded.album_artist NOT IN ('Unknown Artist', 'Apple Music', 'YouTube Music')
+           THEN excluded.album_artist
+           ELSE listening_sessions.album_artist
+         END,
+         album_identity_key = CASE
+           WHEN (
+             (listening_sessions.album IS NULL OR listening_sessions.album = '' OR listening_sessions.album = 'Unknown Album')
+             AND excluded.album IS NOT NULL AND excluded.album <> '' AND excluded.album <> 'Unknown Album'
+           )
+           OR (
+             (listening_sessions.artist IS NULL OR listening_sessions.artist = '' OR listening_sessions.artist IN ('Unknown Artist', 'Apple Music', 'YouTube Music'))
+             AND excluded.artist IS NOT NULL AND excluded.artist <> '' AND excluded.artist NOT IN ('Unknown Artist', 'Apple Music', 'YouTube Music')
+           )
+           THEN excluded.album_identity_key
+           ELSE listening_sessions.album_identity_key
+         END,
+         artwork_hash = COALESCE(listening_sessions.artwork_hash, excluded.artwork_hash),
+         source_type = CASE
+           WHEN listening_sessions.source_type IS NULL OR listening_sessions.source_type = ''
+           THEN excluded.source_type
+           ELSE listening_sessions.source_type
+         END,
          duration_seconds = MAX(listening_sessions.duration_seconds, excluded.duration_seconds),
          source_playlist_id = COALESCE(listening_sessions.source_playlist_id, excluded.source_playlist_id),
          ended_at = CASE
@@ -9980,7 +10216,14 @@ function resolveListeningIdentity(
   session: ListeningSessionRow,
   artistBrowseMode: ArtistBrowseMode
 ): ListeningIdentity {
-  const available = session.current_path !== null && session.current_is_available === 1
+  const isOnline = session.track_path.startsWith('apple_music://') ||
+    session.track_path.startsWith('am-') ||
+    session.track_path.startsWith('youtube_music://') ||
+    session.track_path.startsWith('ytm-') ||
+    session.track_path.startsWith('network://') ||
+    session.track_path.startsWith('http://') ||
+    session.track_path.startsWith('https://')
+  const available = (session.current_path !== null && session.current_is_available === 1) || isOnline
   const title = session.current_title?.trim() || session.title
   const artist = session.current_artist?.trim() || session.artist
   const album = session.current_album?.trim() || session.album
@@ -9999,7 +10242,7 @@ function resolveListeningIdentity(
   const snapshotKey = `${normalizeKey(session.artist)}\u0000${normalizeKey(session.album)}\u0000${normalizeKey(session.title)}`
   return {
     trackKey: session.track_id !== null ? `track:${session.track_id}` : `snapshot:${snapshotKey}`,
-    trackPath: available ? session.current_path : null,
+    trackPath: available ? (session.current_path ?? session.track_path) : null,
     title,
     artist,
     browseArtists,
@@ -10632,7 +10875,7 @@ export async function applyExternalListeningImport(
   const sourceType = originId
 
   // External data has no local paths, so both digest slots are empty and every row resolves
-  // through the metadata tiers — the same route data from another machine takes.
+  // through the metadata tiers - the same route data from another machine takes.
   const tracks: StatsTransferTrackTuple[] = file.tracks.map(
     ([title, artist, album, albumArtist]) => ['', '', title, artist, album, albumArtist]
   )
@@ -10833,7 +11076,7 @@ export async function applyListeningStatsTransfer(
   const result = createEmptyListeningStatsImportResult()
   if (!db) return result
 
-  // Decode outside the transaction — a malformed payload must not open a write.
+  // Decode outside the transaction - a malformed payload must not open a write.
   let counts: ListeningCountsPayload | null = null
   if (typeof request.counts === 'string' && request.counts.trim().length > 0) {
     const decoded = decodeListeningCountsPayload(request.counts)
@@ -10852,7 +11095,7 @@ export async function applyListeningStatsTransfer(
 
   // Every read that informs the merge happens here, before the first write. db.run
   // invalidates the track snapshot cache, so a read interleaved with the write loop would
-  // rebuild it repeatedly — and a read after a partial write would see half-merged state.
+  // rebuild it repeatedly - and a read after a partial write would see half-merged state.
   const resolver = buildStatsTransferTrackResolver()
   const generation = ensureListeningHistoryGeneration()
   const localRatings = new Map<string, number>()
@@ -11138,7 +11381,7 @@ function applyListeningHistorySection(
     const album = tuple[4]
     const albumArtist = tuple[5]
 
-    // An unmatched session still imports with track_id NULL — resolveListeningIdentity
+    // An unmatched session still imports with track_id NULL - resolveListeningIdentity
     // falls back to the denormalized snapshot, so it renders on the Stats page. Only a row
     // with no usable identity at all is unusable.
     if (!resolution.trackPath && !title) {
@@ -11281,14 +11524,118 @@ function applyListeningHistorySection(
   }
 }
 
+function extractOnlineTrackId(trackPath: string): string {
+  return trackPath
+    .replace(/^youtube_music:\/\/+/, '')
+    .replace(/^apple_music:\/\/+/, '')
+    .replace(/^ytm-/, '')
+    .replace(/^am-/, '')
+    .replace(/^\/+/, '')
+    .split('?')[0]
+    .split('&')[0]
+}
+
+function isPlaceholderListeningTitle(title: string | null | undefined, trackPath: string): boolean {
+  const value = typeof title === 'string' ? title.trim() : ''
+  if (!value || value === trackPath || value === extractOnlineTrackId(trackPath)) return true
+  if (/^\d+$/.test(value)) return true
+  return value === 'Apple Music Track' ||
+    value === 'YouTube Music Track' ||
+    value === 'Unknown Track' ||
+    value === 'Unknown Title'
+}
+
+function isPlaceholderListeningArtist(artist: string | null | undefined): boolean {
+  const value = typeof artist === 'string' ? artist.trim() : ''
+  return !value || value === 'Unknown Artist' || value === 'Apple Music' || value === 'YouTube Music'
+}
+
+function isPlaceholderListeningAlbum(album: string | null | undefined): boolean {
+  const value = typeof album === 'string' ? album.trim() : ''
+  return !value || value === 'Unknown Album'
+}
+
+export function updateOnlineListeningSessionMetadata(
+  trackPath: string,
+  metadata: { title?: string | null; artist?: string | null; album?: string | null; duration?: number | null }
+): void {
+  if (!db || !trackPath) return
+  const rows = db.all<{
+    id: number
+    title: string | null
+    artist: string | null
+    album: string | null
+    duration_seconds: number | null
+  }>(
+    'SELECT id, title, artist, album, duration_seconds FROM listening_sessions WHERE track_path = ?',
+    [trackPath]
+  )
+  if (rows.length === 0) return
+
+  const candidateTitle = typeof metadata.title === 'string' ? metadata.title.trim() : ''
+  const candidateArtist = typeof metadata.artist === 'string' ? metadata.artist.trim() : ''
+  const candidateAlbum = typeof metadata.album === 'string' ? metadata.album.trim() : ''
+  const candidateDuration = typeof metadata.duration === 'number' && Number.isFinite(metadata.duration)
+    ? Math.max(0, Math.trunc(metadata.duration))
+    : 0
+
+  for (const row of rows) {
+    const nextTitle = isPlaceholderListeningTitle(row.title, trackPath) &&
+      !isPlaceholderListeningTitle(candidateTitle, trackPath)
+      ? candidateTitle
+      : row.title
+    const nextArtist = isPlaceholderListeningArtist(row.artist) &&
+      !isPlaceholderListeningArtist(candidateArtist)
+      ? candidateArtist
+      : row.artist
+    const nextAlbum = isPlaceholderListeningAlbum(row.album) &&
+      !isPlaceholderListeningAlbum(candidateAlbum) &&
+      candidateAlbum !== 'Unknown Album'
+      ? candidateAlbum
+      : row.album
+    const nextDuration = (row.duration_seconds ?? 0) <= 0 && candidateDuration > 0
+      ? candidateDuration
+      : (row.duration_seconds ?? 0)
+    if (
+      nextTitle !== row.title ||
+      nextArtist !== row.artist ||
+      nextAlbum !== row.album ||
+      nextDuration !== (row.duration_seconds ?? 0)
+    ) {
+      db.run(
+        'UPDATE listening_sessions SET title = ?, artist = ?, album = ?, duration_seconds = ? WHERE id = ?',
+        [nextTitle ?? '', nextArtist ?? '', nextAlbum ?? '', nextDuration, row.id]
+      )
+    }
+  }
+}
+
 export function getRecentlyPlayed(limit: number = 50): DbTrack[] {
-  return readEffectiveTracks(`
-    SELECT ${EFFECTIVE_TRACK_SELECT_COLUMNS}
-    ${EFFECTIVE_TRACK_FROM_CLAUSE}
-    INNER JOIN recently_played r ON r.track_path = t.path
-    ORDER BY r.played_at DESC
+  if (!db) return []
+  const recentEntries = db.all<{
+    track_path: string
+    played_at: number
+  }>(`
+    SELECT track_path, played_at
+    FROM recently_played
+    ORDER BY played_at DESC
     LIMIT ${limit}
   `)
+
+  if (recentEntries.length === 0) return []
+
+  const uniquePaths = Array.from(new Set(recentEntries.map((e) => e.track_path)))
+  const tracks = getTracksByPaths(uniquePaths)
+  const tracksByPath = new Map(tracks.map((t) => [t.path, t]))
+
+  const orderedTracks: DbTrack[] = []
+  for (const entry of recentEntries) {
+    const t = tracksByPath.get(entry.track_path)
+    if (t) {
+      orderedTracks.push(t)
+    }
+  }
+  return orderedTracks
 }
 
 export async function markTrackLatestSyncSeen(trackPath: string): Promise<void> {
@@ -11300,11 +11647,10 @@ export async function markTrackLatestSyncSeen(trackPath: string): Promise<void> 
 export async function addRecentlyPlayed(trackPath: string): Promise<void> {
   if (!db) return
   const playedAt = Date.now()
-  const result = db.run(
+  db.run(
     'UPDATE tracks SET play_count = play_count + 1, last_played_at = ? WHERE path = ?',
     [playedAt, trackPath]
   )
-  if (result.changes === 0) return
   recordLocalPlayOrigin(trackPath, playedAt)
   db.run('INSERT INTO recently_played (track_path, played_at) VALUES (?, ?)', [trackPath, playedAt])
   // Prune old entries, keep last 200
@@ -13395,7 +13741,7 @@ export async function cleanupMissingTracks(options: ScanWriteOptions = {}): Prom
 // (shared/sync/identity.ts); playlists cross as sync_uid rows. Everything here
 // either serializes local state for GET /v1/sync/state or applies a merged
 // diff from POST /v1/sync/apply. Apply-variants deliberately use the caller's
-// timestamps and never write tombstones for the rows they touch — otherwise an
+// timestamps and never write tombstones for the rows they touch - otherwise an
 // applied change would look like a fresh local edit on the next sync and
 // ping-pong between devices.
 

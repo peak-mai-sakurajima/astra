@@ -32,10 +32,33 @@ export default function FullscreenAmbientSpectrum({
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const smoothedDataRef = useRef<Float32Array<ArrayBuffer> | null>(null)
   const canvasSizeRef = useRef<FullscreenAmbientCanvasSize | null>(null)
+  const pointYRef = useRef<Float32Array>(new Float32Array(256))
+  const runtimeAccentRef = useRef<string>('')
+  const paintCacheRef = useRef<{
+    key: string
+    strokeStyle: string
+    gradient: CanvasGradient
+  } | null>(null)
 
   const lineColor = useVisualizerSettingsStore((s) => s.lineColor)
   const isRunning = useVisualizerSettingsStore((s) => s.isRunning)
   const uiScalePercent = useUIStore((s) => s.uiScalePercent)
+
+  useEffect(() => {
+    const readAccent = () => {
+      runtimeAccentRef.current = window.getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || lineColor
+      paintCacheRef.current = null
+    }
+    readAccent()
+    const observer = typeof MutationObserver !== 'undefined'
+      ? new MutationObserver(readAccent)
+      : null
+    observer?.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['style', 'class', 'data-theme']
+    })
+    return () => observer?.disconnect()
+  }, [lineColor])
 
   const resizeCanvas = useCallback(() => {
     const canvas = canvasRef.current
@@ -88,8 +111,7 @@ export default function FullscreenAmbientSpectrum({
     if (!canvas) return
     const ctx = canvas.getContext('2d')
     if (!ctx) return
-    const runtimeAccent = window.getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()
-      || lineColor
+    const runtimeAccent = runtimeAccentRef.current || lineColor
 
     const lineAlpha = opacityIntent === 'soft' ? 0.56 : 0.46
     const fillTopAlpha = opacityIntent === 'soft' ? 0.17 : 0.12
@@ -128,14 +150,16 @@ export default function FullscreenAmbientSpectrum({
     const minDb = snapshot.minDecibels + Math.min(minTiltOffset, maxTiltOffset)
     const maxDb = snapshot.maxDecibels + Math.max(minTiltOffset, maxTiltOffset)
 
-    const points: Array<{ x: number; y: number }> = []
     const numPoints = Math.max(2, Math.floor(width))
+    if (pointYRef.current.length < numPoints) {
+      pointYRef.current = new Float32Array(numPoints)
+    }
+    const ys = pointYRef.current
 
     for (let i = 0; i < numPoints; i++) {
-      const x = i
       const freq = Math.max(
         AMBIENT_SPECTRUM_MIN_FREQ,
-        frequencyAtX(x, width, AMBIENT_SPECTRUM_MIN_FREQ, maxDisplayFreq)
+        frequencyAtX(i, width, AMBIENT_SPECTRUM_MIN_FREQ, maxDisplayFreq)
       )
       const bin = freq / binWidth
       const low = Math.floor(bin)
@@ -150,36 +174,41 @@ export default function FullscreenAmbientSpectrum({
       const clampedDb = Math.max(minDb, Math.min(maxDb, tiltedDb))
       const normalized = (clampedDb - minDb) / (maxDb - minDb)
       const shaped = Math.pow(Math.max(0, Math.min(1, normalized)), 0.86)
-      const y = height - shaped * height
-      points.push({ x, y })
-    }
-
-    if (points.length < 2) {
-      return
+      ys[i] = height - shaped * height
     }
 
     ctx.beginPath()
-    ctx.moveTo(points[0].x, points[0].y)
-    for (let i = 1; i < points.length; i++) {
-      ctx.lineTo(points[i].x, points[i].y)
+    ctx.moveTo(0, ys[0])
+    for (let i = 1; i < numPoints; i++) {
+      ctx.lineTo(i, ys[i])
     }
     ctx.lineTo(width, height)
     ctx.lineTo(0, height)
     ctx.closePath()
 
-    const gradient = ctx.createLinearGradient(0, height, 0, 0)
-    gradient.addColorStop(0, colorWithAlpha(lineColor, 0, runtimeAccent))
-    gradient.addColorStop(0.45, colorWithAlpha(lineColor, fillMidAlpha, runtimeAccent))
-    gradient.addColorStop(1, colorWithAlpha(lineColor, fillTopAlpha, runtimeAccent))
-    ctx.fillStyle = gradient
+    const paintKey = `${runtimeAccent}|${lineColor}|${opacityIntent}|${height}`
+    let cachedPaint = paintCacheRef.current
+    if (!cachedPaint || cachedPaint.key !== paintKey) {
+      const gradient = ctx.createLinearGradient(0, height, 0, 0)
+      gradient.addColorStop(0, colorWithAlpha(lineColor, 0, runtimeAccent))
+      gradient.addColorStop(0.45, colorWithAlpha(lineColor, fillMidAlpha, runtimeAccent))
+      gradient.addColorStop(1, colorWithAlpha(lineColor, fillTopAlpha, runtimeAccent))
+      cachedPaint = {
+        key: paintKey,
+        strokeStyle: colorWithAlpha(lineColor, lineAlpha, runtimeAccent),
+        gradient
+      }
+      paintCacheRef.current = cachedPaint
+    }
+    ctx.fillStyle = cachedPaint.gradient
     ctx.fill()
 
     ctx.beginPath()
-    ctx.moveTo(points[0].x, points[0].y)
-    for (let i = 1; i < points.length; i++) {
-      ctx.lineTo(points[i].x, points[i].y)
+    ctx.moveTo(0, ys[0])
+    for (let i = 1; i < numPoints; i++) {
+      ctx.lineTo(i, ys[i])
     }
-    ctx.strokeStyle = colorWithAlpha(lineColor, lineAlpha, runtimeAccent)
+    ctx.strokeStyle = cachedPaint.strokeStyle
     ctx.lineWidth = 1.8
     ctx.lineJoin = 'round'
     ctx.lineCap = 'round'

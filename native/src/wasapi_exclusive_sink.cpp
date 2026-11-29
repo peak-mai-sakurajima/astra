@@ -215,6 +215,9 @@ DWORD buildChannelMask(uint32_t channels) {
             return KSAUDIO_SPEAKER_5POINT1 | SPEAKER_BACK_CENTER;
         case 8:
             return KSAUDIO_SPEAKER_7POINT1;
+        case 12:
+            // 12-channel 7.1.4 Dolby Atmos: 7.1 surround bed (0x63F) + 4 height speakers (0x52800)
+            return (0x0000063F | 0x00052800);
         default:
             return 0;
     }
@@ -294,7 +297,7 @@ bool isExclusiveFormatAccepted(IAudioClient* audioClient, const WAVEFORMATEX* wa
     }
 
     // ppClosestMatch must be null in exclusive mode. WASAPI documents it as unused there,
-    // and drivers may leave a non-CoTaskMem value in it — freeing that corrupts the heap.
+    // and drivers may leave a non-CoTaskMem value in it - freeing that corrupts the heap.
     // The candidate ladder is what finds a working format; there is no suggestion to read.
     const HRESULT hr = audioClient->IsFormatSupported(
         AUDCLNT_SHAREMODE_EXCLUSIVE,

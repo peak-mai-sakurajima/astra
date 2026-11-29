@@ -6,8 +6,11 @@ import { useLyricsPopoutStore } from '../../stores/lyricsPopoutStore'
 import { useAudioSettingsStore } from '../../stores/audioSettingsStore'
 import { useLyricsDisplaySettingsStore } from '../../stores/lyricsDisplaySettingsStore'
 import { usePlaybackClock } from '../../hooks/usePlaybackClock'
+import { useLyricsEnrichment } from '../../hooks/useLyricsEnrichment'
 import { useLyricsSyncedView } from '../../hooks/useLyricsSyncedView'
+import { useLyricsAnimationAppearance } from '../../hooks/useLyricsAnimationAppearance'
 import LyricsLineContent from '../lyrics/LyricsLineContent'
+import { isLyricsWrittenInLatinNonEnglish } from '../../utils/lyricsPronunciation'
 import {
   buildLyricsQuery,
   BASE_COMPACT_LYRICS_LINE_HEIGHT_PX,
@@ -40,16 +43,15 @@ export default function TransportLyricsShelf() {
   const loadLyricsForTrack = useLyricsStore((s) => s.loadForTrack)
   const refreshLyricsForTrack = useLyricsStore((s) => s.refreshForTrack)
   const lyricsDisplaySettings = useLyricsDisplaySettingsStore((s) => s.settings)
+  const syncOffsetSec = lyricsDisplaySettings.syncOffsetSec
+  const { appearance: lyricsAnimation } = useLyricsAnimationAppearance()
+  useLyricsEnrichment()
   const lastLyricsRequestKeyRef = useRef<string | null>(null)
 
   const lyricsQuery = useMemo(
     () => buildLyricsQuery(currentTrack),
     [
-      currentTrack?.path,
-      currentTrack?.title,
-      currentTrack?.artist,
-      currentTrack?.album,
-      currentTrack?.duration
+      currentTrack
     ]
   )
 
@@ -66,9 +68,13 @@ export default function TransportLyricsShelf() {
   }), [activeLyricsResult, currentTrack, lyricsIsLoading, lyricsStoreError])
 
   const syncedLines = bodyState.kind === 'hit_synced' ? bodyState.syncedLines : []
+  const isLatinNonEnglish = useMemo(
+    () => isLyricsWrittenInLatinNonEnglish(syncedLines, lyricsDisplaySettings.translationLanguagePriority[0]),
+    [syncedLines, lyricsDisplaySettings.translationLanguagePriority]
+  )
   const compensatedTime = useMemo(
-    () => getCompensatedLyricsTime(currentTime, duration, effectiveDelayMs),
-    [currentTime, duration, effectiveDelayMs]
+    () => getCompensatedLyricsTime(currentTime, duration, effectiveDelayMs, syncOffsetSec),
+    [currentTime, duration, effectiveDelayMs, syncOffsetSec]
   )
   const displayedSyncedLines = useMemo(
     () => getSyncedLyricsDisplayLines(syncedLines, { durationSeconds: duration }),
@@ -177,8 +183,9 @@ export default function TransportLyricsShelf() {
                 currentTimeSeconds={compensatedTime}
                 isActive={displayLine.kind === 'lyric' && displayIndex === activeSyncedLineIndex}
                 settings={lyricsDisplaySettings}
+                isLatinNonEnglish={isLatinNonEnglish}
                 seekTimeSeconds={displayLine.kind === 'lyric'
-                  ? getLyricsLineSeekTimeSeconds(displayLine.timestampMs, duration, effectiveDelayMs)
+                  ? getLyricsLineSeekTimeSeconds(displayLine.timestampMs, duration, effectiveDelayMs, syncOffsetSec)
                   : null}
                 seekTabIndex={Math.abs(distance) <= 1 ? undefined : -1}
                 onSeek={handleLyricsLineSeek}
@@ -248,8 +255,9 @@ export default function TransportLyricsShelf() {
                 currentTimeSeconds={compensatedTime}
                 isActive={displayLine.kind === 'lyric' && displayLine.displayIndex === activeSyncedLineIndex}
                 settings={lyricsDisplaySettings}
+                isLatinNonEnglish={isLatinNonEnglish}
                 seekTimeSeconds={displayLine.kind === 'lyric'
-                  ? getLyricsLineSeekTimeSeconds(displayLine.timestampMs, duration, effectiveDelayMs)
+                  ? getLyricsLineSeekTimeSeconds(displayLine.timestampMs, duration, effectiveDelayMs, syncOffsetSec)
                   : null}
                 onSeek={handleLyricsLineSeek}
               />
@@ -280,7 +288,7 @@ export default function TransportLyricsShelf() {
         ].join(' ').trim()}
         aria-hidden={!showLyricsShelf}
       >
-        <div className="transport-lyrics-shelf-content">
+        <div className="transport-lyrics-shelf-content" {...lyricsAnimation.attributes} style={lyricsAnimation.style}>
           <header className="transport-lyrics-shelf-header">
             <span className="transport-lyrics-shelf-label">Lyrics</span>
             <span className="transport-lyrics-shelf-meta">Popped Out</span>
@@ -325,7 +333,7 @@ export default function TransportLyricsShelf() {
       ].join(' ').trim()}
       aria-hidden={!showLyricsShelf}
     >
-      <div className="transport-lyrics-shelf-content">
+      <div className="transport-lyrics-shelf-content" {...lyricsAnimation.attributes} style={lyricsAnimation.style}>
         <header className="transport-lyrics-shelf-header">
           <span className="transport-lyrics-shelf-label">Lyrics</span>
           <span className="transport-lyrics-shelf-meta">{metaChipText}</span>

@@ -53,6 +53,7 @@ class RemoteStreamPlayerProcessor extends AudioWorkletProcessor {
       options && options.processorOptions && options.processorOptions.discardConsumedChunks
     )
     this.reportIntervalFrames = 2048
+    this.playbackRate = 1.0
     this.reset()
     this.port.onmessage = (event) => {
       if (!event || typeof event.data !== 'object' || event.data == null) return
@@ -66,6 +67,13 @@ class RemoteStreamPlayerProcessor extends AudioWorkletProcessor {
           this.endedEmitted = false
           this.postPosition(true)
           break
+        case 'set-playback-rate': {
+          const rate = Number(payload.playbackRate)
+          if (Number.isFinite(rate) && rate > 0) {
+            this.playbackRate = Math.max(0.25, Math.min(4.0, rate))
+          }
+          break
+        }
         case 'seek':
           this.seekToFrame(payload.frame)
           break
@@ -87,12 +95,16 @@ class RemoteStreamPlayerProcessor extends AudioWorkletProcessor {
     this.chunks = []
     this.totalFrames = 0
     this.currentFrame = 0
+    this.currentFrameFloat = 0
     this.currentChunkIndex = 0
     this.playing = false
     this.sourceEnded = false
     this.endedEmitted = false
     this.framesSinceReport = 0
     this.lastReportedFrame = -1
+    if (!Number.isFinite(this.playbackRate) || this.playbackRate <= 0) {
+      this.playbackRate = 1.0
+    }
   }
 
   appendChunk(payload) {
@@ -135,10 +147,47 @@ class RemoteStreamPlayerProcessor extends AudioWorkletProcessor {
       ? Math.max(retainedStartFrame, Math.min(Math.floor(frame), this.totalFrames))
       : retainedStartFrame
     this.currentFrame = clamped
+    this.currentFrameFloat = clamped
     this.endedEmitted = false
     this.framesSinceReport = 0
     this.locateCurrentChunk()
     this.postPosition(true)
+  }
+
+  sampleAt(channel, frame) {
+    if (frame < 0 || frame >= this.totalFrames) return 0
+    let chunk = this.chunks[this.currentChunkIndex]
+    if (!chunk || frame < chunk.startFrame || frame >= chunk.startFrame + chunk.frameCount) {
+      for (let i = 0; i < this.chunks.length; i++) {
+        const c = this.chunks[i]
+        if (frame >= c.startFrame && frame < c.startFrame + c.frameCount) {
+          this.currentChunkIndex = i
+          chunk = c
+          break
+        }
+      }
+    }
+    if (!chunk || frame < chunk.startFrame || frame >= chunk.startFrame + chunk.frameCount) {
+      return 0
+    }
+    const offset = frame - chunk.startFrame
+    if (chunk.interleaved) {
+      const sourceChannelIndex = channel < chunk.channelCount ? channel : 0
+      return chunk.interleaved[(offset * chunk.channelCount) + sourceChannelIndex] || 0
+    } else if (chunk.channels) {
+      const sourceChannel = chunk.channels[channel] || chunk.channels[0]
+      return sourceChannel ? (sourceChannel[offset] || 0) : 0
+    }
+    return 0
+  }
+
+  readInterpolated(channel, frameFloat) {
+    const frame = Math.floor(frameFloat)
+    const frac = frameFloat - frame
+    const current = this.sampleAt(channel, frame)
+    if (frac <= 0.000001) return current
+    const next = this.sampleAt(channel, frame + 1)
+    return current + ((next - current) * frac)
   }
 
   releaseConsumedChunks() {
@@ -219,54 +268,75 @@ class RemoteStreamPlayerProcessor extends AudioWorkletProcessor {
       return true
     }
 
-    let remainingFrames = output[0].length
-    let outputOffset = 0
+    const quantumFrames = output[0].length
+    const rate = Number.isFinite(this.playbackRate) && this.playbackRate > 0 ? this.playbackRate : 1.0
 
-    while (remainingFrames > 0) {
-      if (this.currentFrame >= this.totalFrames) {
-        if (this.sourceEnded) {
-          this.emitEnded()
+    if (Math.abs(rate - 1.0) < 0.0001) {
+      let remainingFrames = quantumFrames
+      let outputOffset = 0
+
+      while (remainingFrames > 0) {
+        if (this.currentFrame >= this.totalFrames) {
+          if (this.sourceEnded) {
+            this.emitEnded()
+          }
+          break
         }
-        break
-      }
 
-      this.locateCurrentChunk()
-      const chunk = this.chunks[this.currentChunkIndex]
-      if (!chunk) {
-        break
-      }
+        this.locateCurrentChunk()
+        const chunk = this.chunks[this.currentChunkIndex]
+        if (!chunk) {
+          break
+        }
 
-      const chunkOffset = this.currentFrame - chunk.startFrame
-      if (chunkOffset < 0 || chunkOffset >= chunk.frameCount) {
-        this.currentChunkIndex += 1
-        continue
-      }
+        const chunkOffset = this.currentFrame - chunk.startFrame
+        if (chunkOffset < 0 || chunkOffset >= chunk.frameCount) {
+          this.currentChunkIndex += 1
+          continue
+        }
 
-      const availableFrames = chunk.frameCount - chunkOffset
-      const framesToCopy = Math.min(remainingFrames, availableFrames)
-      if (chunk.interleaved) {
-        for (let channel = 0; channel < output.length; channel++) {
-          const sourceChannelIndex = channel < chunk.channelCount ? channel : 0
-          const target = output[channel]
-          for (let frame = 0; frame < framesToCopy; frame++) {
-            target[outputOffset + frame] = chunk.interleaved[((chunkOffset + frame) * chunk.channelCount) + sourceChannelIndex] || 0
+        const availableFrames = chunk.frameCount - chunkOffset
+        const framesToCopy = Math.min(remainingFrames, availableFrames)
+        if (chunk.interleaved) {
+          for (let channel = 0; channel < output.length; channel++) {
+            const sourceChannelIndex = channel < chunk.channelCount ? channel : 0
+            const target = output[channel]
+            for (let frame = 0; frame < framesToCopy; frame++) {
+              target[outputOffset + frame] = chunk.interleaved[((chunkOffset + frame) * chunk.channelCount) + sourceChannelIndex] || 0
+            }
+          }
+        } else {
+          for (let channel = 0; channel < output.length; channel++) {
+            const sourceChannel = chunk.channels[channel] || chunk.channels[0]
+            if (!sourceChannel) continue
+            output[channel].set(sourceChannel.subarray(chunkOffset, chunkOffset + framesToCopy), outputOffset)
           }
         }
-      } else {
-        for (let channel = 0; channel < output.length; channel++) {
-          const sourceChannel = chunk.channels[channel] || chunk.channels[0]
-          if (!sourceChannel) continue
-          output[channel].set(sourceChannel.subarray(chunkOffset, chunkOffset + framesToCopy), outputOffset)
+
+        this.currentFrame += framesToCopy
+        this.currentFrameFloat = this.currentFrame
+        this.framesSinceReport += framesToCopy
+        outputOffset += framesToCopy
+        remainingFrames -= framesToCopy
+
+        if ((chunkOffset + framesToCopy) >= chunk.frameCount && this.currentChunkIndex < this.chunks.length - 1) {
+          this.currentChunkIndex += 1
         }
       }
-
-      this.currentFrame += framesToCopy
-      this.framesSinceReport += framesToCopy
-      outputOffset += framesToCopy
-      remainingFrames -= framesToCopy
-
-      if ((chunkOffset + framesToCopy) >= chunk.frameCount && this.currentChunkIndex < this.chunks.length - 1) {
-        this.currentChunkIndex += 1
+    } else {
+      for (let i = 0; i < quantumFrames; i++) {
+        if (this.currentFrameFloat >= this.totalFrames) {
+          if (this.sourceEnded) {
+            this.emitEnded()
+          }
+          break
+        }
+        for (let channel = 0; channel < output.length; channel++) {
+          output[channel][i] = this.readInterpolated(channel, this.currentFrameFloat)
+        }
+        this.currentFrameFloat += rate
+        this.currentFrame = Math.floor(this.currentFrameFloat)
+        this.framesSinceReport += 1
       }
     }
 
@@ -381,7 +451,7 @@ class ParallaxSinkProcessor extends AudioWorkletProcessor {
     this.playbackRate = this.rateFromPpm(payload.playbackRatePpm)
     this.playing = Boolean(payload.playing)
     this.framesSinceReport = 0
-    // A fresh timeline is a clean (re-)anchor — leave any rebuffering state behind.
+    // A fresh timeline is a clean (re-)anchor - leave any rebuffering state behind.
     this.starvedFrames = 0
     this.rebuffering = false
     this.postPosition(true)
@@ -443,7 +513,7 @@ class ParallaxSinkProcessor extends AudioWorkletProcessor {
     }, 0)
     // Processing-context time corresponding to the reported `frame`. The renderer maps this
     // through its own AudioContext.currentTime to derive the wall time the cursor was at `frame`,
-    // so drift is computed at the report's actual instant — kills the 1 Hz / 46 ms aliasing.
+    // so drift is computed at the report's actual instant - kills the 1 Hz / 46 ms aliasing.
     //
     // The reported `frame` is the cursor AFTER process() advanced through the quantum, so callers
     // inside process() pass end-of-block time (`currentTime + frameCount / sampleRate`). For force
@@ -489,7 +559,7 @@ class ParallaxSinkProcessor extends AudioWorkletProcessor {
         this.framesSinceReport += output[0].length
         if (this.framesSinceReport >= this.reportIntervalFrames) {
           this.framesSinceReport = 0
-          // Cursor is frozen, but contextTime advances anyway — use end-of-this-block so the renderer
+          // Cursor is frozen, but contextTime advances anyway - use end-of-this-block so the renderer
           // sees a fresh wall-time stamp on each idle report.
           this.postPosition(true, currentTime + output[0].length / sampleRate)
         }
@@ -498,7 +568,7 @@ class ParallaxSinkProcessor extends AudioWorkletProcessor {
     }
 
     const frameCount = output[0].length
-    // contextTime corresponding to the cursor's position at the END of this render quantum — the
+    // contextTime corresponding to the cursor's position at the END of this render quantum - the
     // moment the reported `frame` actually represents (cursor advances through the block before we
     // read currentFrameFloat in postPosition).
     const endOfBlockTime = currentTime + frameCount / sampleRate

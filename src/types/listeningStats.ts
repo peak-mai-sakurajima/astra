@@ -26,6 +26,12 @@ export interface ListeningSessionCheckpoint {
   finalizeSegment?: boolean
   finalizeSession?: boolean
   completedNaturally?: boolean
+  title?: string
+  artist?: string
+  album?: string
+  audioFormat?: string
+  sourceType?: string
+  artworkData?: string
 }
 
 export interface ListeningSessionCheckpointResult {

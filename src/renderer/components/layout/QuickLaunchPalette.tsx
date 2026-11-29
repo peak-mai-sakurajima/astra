@@ -26,6 +26,7 @@ import type {
   QuickLaunchPlaylistRecord,
   QuickLaunchResult,
   QuickLaunchSeeAllResult,
+  QuickLaunchSeeAllOnlineResult,
   QuickLaunchTrackAction,
   QuickLaunchTrackRecord
 } from '../../types/quickLaunch'
@@ -187,6 +188,7 @@ function QuickLaunchContent() {
   const closeQuickLaunch = useUIStore((state) => state.closeQuickLaunch)
   const setPendingLibrarySearchQuery = useUIStore((state) => state.setPendingLibrarySearchQuery)
   const setPendingSettingsSection = useUIStore((state) => state.setPendingSettingsSection)
+  const setPendingOnlineSearchQuery = useUIStore((state) => state.setPendingOnlineSearchQuery)
   const setActiveView = useUIStore((state) => state.setActiveView)
   const graphEnabled = useGraphStore((state) => state.enabled)
   const listeningStatsEnabled = useListeningStatsStore((state) => state.enabled)
@@ -539,6 +541,10 @@ function QuickLaunchContent() {
     hasQuery && !structuredTrackMode ? { kind: 'see-all', id: 'see-all-in-library', query: trimmedQuery } : null
   ), [hasQuery, structuredTrackMode, trimmedQuery])
 
+  const seeAllOnlineResult = useMemo<QuickLaunchSeeAllOnlineResult | null>(() => (
+    hasQuery && !structuredTrackMode ? { kind: 'see-all-online', id: 'see-all-online', query: trimmedQuery } : null
+  ), [hasQuery, structuredTrackMode, trimmedQuery])
+
   const resultGroups = useMemo<ResultGroup[]>(() => {
     if (structuredTrackMode) return []
     if (!hasQuery) {
@@ -561,8 +567,9 @@ function QuickLaunchContent() {
   const flatResults = useMemo(() => {
     const results = resultGroups.flatMap((group) => group.results)
     if (seeAllResult) results.push(seeAllResult)
+    if (seeAllOnlineResult) results.push(seeAllOnlineResult)
     return results
-  }, [resultGroups, seeAllResult])
+  }, [resultGroups, seeAllResult, seeAllOnlineResult])
   const selectableCount = composerSuggestions?.length ?? (structuredTrackMode ? rankedTrackOccurrences.length : flatResults.length)
   const selectionResetKey = JSON.stringify([
     isQuickLaunchOpen, query, lockedFilters.map(({ kind, id, value }) => [kind, id, value]),
@@ -709,6 +716,9 @@ function QuickLaunchContent() {
       } else if (result.kind === 'playlist') {
         await selectPlaylist(result.playlist.id)
         setActiveView('playlist')
+      } else if (result.kind === 'see-all-online') {
+        setPendingOnlineSearchQuery(result.query)
+        setActiveView('search')
       } else {
         setViewMode('tracks')
         if (selectedAlbum || selectedArtist || selectedGenre || selectedYear !== null) await clearSelection()
@@ -722,7 +732,7 @@ function QuickLaunchContent() {
       setIsExecuting(false)
       executionPendingRef.current = false
     }
-  }, [clearPlaylistSelection, clearSelection, closeQuickLaunch, executeTrackOccurrence, openFullMap, rankedTrackOccurrences, selectAlbum, selectArtist, selectPlaylist, selectedAlbum, selectedArtist, selectedGenre, selectedYear, setActiveView, setPendingLibrarySearchQuery, setPendingSettingsSection, setViewMode])
+  }, [clearPlaylistSelection, clearSelection, closeQuickLaunch, executeTrackOccurrence, openFullMap, rankedTrackOccurrences, selectAlbum, selectArtist, selectPlaylist, selectedAlbum, selectedArtist, selectedGenre, selectedYear, setActiveView, setPendingLibrarySearchQuery, setPendingOnlineSearchQuery, setPendingSettingsSection, setViewMode])
 
   const removeArmedChip = useCallback(() => {
     if (!armedChipId) return false
@@ -1037,15 +1047,28 @@ function QuickLaunchContent() {
               ))}
               {seeAllResult && (
                 <button
-                  ref={selectedResultIndex === flatResults.length - 1 ? (element) => { selectedRowRef.current = element } : undefined}
+                  ref={selectedResultIndex === flatResults.length - (seeAllOnlineResult ? 2 : 1) ? (element) => { selectedRowRef.current = element } : undefined}
                   type="button"
-                  className={`quick-launch-result-row quick-launch-see-all ${selectedResultIndex === flatResults.length - 1 ? 'selected' : ''}`}
-                  onMouseEnter={() => { if (hoverSelectionEnabled) setSelectedResultIndex(flatResults.length - 1) }}
+                  className={`quick-launch-result-row quick-launch-see-all ${selectedResultIndex === flatResults.length - (seeAllOnlineResult ? 2 : 1) ? 'selected' : ''}`}
+                  onMouseEnter={() => { if (hoverSelectionEnabled) setSelectedResultIndex(flatResults.length - (seeAllOnlineResult ? 2 : 1)) }}
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={() => { void executeResult(seeAllResult) }}
                 >
-                  <span className="quick-launch-result-label">See all in Library →</span>
+                  <span className="quick-launch-result-label">See all in Library</span>
                   <span className="quick-launch-result-subtitle">{seeAllResult.query}</span>
+                </button>
+              )}
+              {seeAllOnlineResult && (
+                <button
+                  ref={selectedResultIndex === flatResults.length - 1 ? (element) => { selectedRowRef.current = element } : undefined}
+                  type="button"
+                  className={`quick-launch-result-row quick-launch-see-all quick-launch-see-all-online ${selectedResultIndex === flatResults.length - 1 ? 'selected' : ''}`}
+                  onMouseEnter={() => { if (hoverSelectionEnabled) setSelectedResultIndex(flatResults.length - 1) }}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => { void executeResult(seeAllOnlineResult) }}
+                >
+                  <span className="quick-launch-result-label">Search worldwide catalog</span>
+                  <span className="quick-launch-result-subtitle">{seeAllOnlineResult.query}</span>
                 </button>
               )}
             </>

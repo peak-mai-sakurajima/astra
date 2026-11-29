@@ -12,7 +12,7 @@ export const SESSION_STATE_SCHEMA_VERSION = 1
 export const SESSION_POSITION_CHECKPOINT_KIND = 'astra-session-position-checkpoint'
 export const SESSION_POSITION_CHECKPOINT_SCHEMA_VERSION = 1
 
-export type SessionAppView = 'home' | 'library' | 'stats' | 'graph' | 'eq' | 'settings' | 'playlist'
+export type SessionAppView = 'home' | 'search' | 'library' | 'stats' | 'graph' | 'eq' | 'settings' | 'playlist' | 'lyrics'
 export type SessionTrackSortKey = 'title' | 'artist' | 'album' | 'year' | 'genre' | 'duration' | 'bpm' | 'musical_key' | 'added' | 'rating' | 'codec' | 'play_count'
 export type SessionSortDirection = 'asc' | 'desc'
 export type SessionViewMode = 'tracks' | 'albums' | 'artists' | 'genres' | 'years' | 'folders'
@@ -111,6 +111,8 @@ export interface UISessionSnapshot {
   activeView: SessionAppView
   showQueue: boolean
   showInfoSidebar: boolean
+  showRightSidebar?: boolean
+  rightSidebarTab?: 'split' | 'queue' | 'lyrics' | 'specs'
   showPipelineShelf: boolean
   showLyricsShelf: boolean
   lyricsShelfExpanded: boolean
@@ -243,11 +245,13 @@ export function normalizeTrackSortState(value: unknown): SessionTrackSortState |
 
 export function normalizeAppView(value: unknown): SessionAppView {
   return value === 'library'
+    || value === 'search'
     || value === 'stats'
     || value === 'graph'
     || value === 'eq'
     || value === 'settings'
     || value === 'playlist'
+    || value === 'lyrics'
     || value === 'home'
     ? value
     : 'home'

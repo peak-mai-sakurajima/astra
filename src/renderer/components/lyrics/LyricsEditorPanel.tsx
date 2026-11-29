@@ -4,6 +4,7 @@ import { useLyricsStore } from '../../stores/lyricsStore'
 import { usePlayerStore } from '../../stores/playerStore'
 import { useUIStore } from '../../stores/uiStore'
 import type { LyricsFormat, LyricsTrackOverride } from '../../../types/lyrics'
+import type { TrackSourceType } from '../../../types/subsonic'
 import { usePresence } from '../../hooks/usePresence'
 
 interface TrackRecord {
@@ -12,7 +13,7 @@ interface TrackRecord {
   artist: string
   album: string
   duration: number
-  source_type?: 'local' | 'subsonic' | 'jellyfin'
+  source_type?: TrackSourceType
 }
 
 const EMPTY_TRACK_PATHS: string[] = []

@@ -90,3 +90,8 @@ export const DISCORD_LEGACY_CLIENT_ID_STORAGE_KEY = 'astra-discord-rpc-client-id
 
 export const DEVELOPER_SETTINGS_VISIBILITY_STORAGE_KEY = 'astra-settings-developer-section-visible-v1'
 export const BIT_PERFECT_WARNING_DISMISSED_STORAGE_KEY = 'astra-bitperfect-warning-dismissed-v1'
+
+export const APPLE_MUSIC_MUT_STORAGE_KEY = 'astra-apple-music-mut-v1'
+export const APPLE_MUSIC_DEV_TOKEN_STORAGE_KEY = 'astra-apple-music-dev-token-v1'
+export const YOUTUBE_MUSIC_AUTH_STORAGE_KEY = 'astra-youtube-music-auth-v1'
+

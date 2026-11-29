@@ -155,3 +155,40 @@ test('local progressive worklet releases PCM chunks after rendering them', () =>
   assert.equal(processor.totalFrames, 8)
   assert.equal(processor.chunks?.length, 0)
 })
+
+test('remote stream worklet resamples output according to playback rate', () => {
+  const RemoteStreamProcessor = loadRemoteStreamProcessor()
+  const processor = new RemoteStreamProcessor({ outputChannelCount: [1] })
+  assert.ok(processor.port.onmessage)
+
+  processor.port.onmessage({
+    data: {
+      type: 'append-chunk',
+      frameCount: 8,
+      channelData: [Float32Array.from([1, 2, 3, 4, 5, 6, 7, 8])],
+    },
+  })
+  processor.port.onmessage({ data: { type: 'set-playback-rate', playbackRate: 0.5 } })
+  processor.port.onmessage({ data: { type: 'set-playing', playing: true } })
+
+  const slowedOutput = [new Float32Array(4)]
+  assert.equal(processor.process([], [slowedOutput]), true)
+  assert.deepEqual(Array.from(slowedOutput[0]), [1, 1.5, 2, 2.5])
+
+  // Sped up test
+  const processor2 = new RemoteStreamProcessor({ outputChannelCount: [1] })
+  assert.ok(processor2.port.onmessage)
+  processor2.port.onmessage({
+    data: {
+      type: 'append-chunk',
+      frameCount: 8,
+      channelData: [Float32Array.from([1, 2, 3, 4, 5, 6, 7, 8])],
+    },
+  })
+  processor2.port.onmessage({ data: { type: 'set-playback-rate', playbackRate: 2.0 } })
+  processor2.port.onmessage({ data: { type: 'set-playing', playing: true } })
+
+  const spedUpOutput = [new Float32Array(4)]
+  assert.equal(processor2.process([], [spedUpOutput]), true)
+  assert.deepEqual(Array.from(spedUpOutput[0]), [1, 3, 5, 7])
+})

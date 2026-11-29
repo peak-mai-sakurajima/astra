@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+﻿import { useCallback, useEffect, useMemo, useState } from 'react'
 import { usePlayerStore } from '../../stores/playerStore'
 import { useUIStore } from '../../stores/uiStore'
 import { useOpenArtistInLibrary } from '../../hooks/useOpenArtistInLibrary'
 import { useOpenAlbumInLibrary } from '../../hooks/useOpenAlbumInLibrary'
 import { usePlaybackClock } from '../../hooks/usePlaybackClock'
+import { useLyricsEnrichment } from '../../hooks/useLyricsEnrichment'
 import { useLyricsSyncedView } from '../../hooks/useLyricsSyncedView'
 import AlbumArtwork from '../library/AlbumArtwork'
 import ArtistNameLinks from '../library/ArtistNameLinks'
@@ -11,6 +12,7 @@ import { useLyricsStore } from '../../stores/lyricsStore'
 import { useAudioSettingsStore } from '../../stores/audioSettingsStore'
 import { useLyricsDisplaySettingsStore } from '../../stores/lyricsDisplaySettingsStore'
 import LyricsLineContent from '../lyrics/LyricsLineContent'
+import { isLyricsWrittenInLatinNonEnglish } from '../../utils/lyricsPronunciation'
 import {
   buildLyricsQuery,
   getCompensatedLyricsTime,
@@ -42,6 +44,7 @@ export default function InfoSidebar() {
   const loadLyricsForTrack = useLyricsStore((s) => s.loadForTrack)
   const refreshLyricsForTrack = useLyricsStore((s) => s.refreshForTrack)
   const lyricsDisplaySettings = useLyricsDisplaySettingsStore((s) => s.settings)
+  useLyricsEnrichment()
 
   const lyricsQuery = useMemo(() => buildLyricsQuery(currentTrack), [currentTrack])
   const activeLyricsResult = useMemo(() => (
@@ -56,13 +59,17 @@ export default function InfoSidebar() {
     copy: INFO_SIDEBAR_LYRICS_BODY_COPY
   }), [activeLyricsResult, currentTrack, lyricsIsLoading, lyricsStoreError])
   const syncedLines = bodyState.kind === 'hit_synced' ? bodyState.syncedLines : []
+  const isLatinNonEnglish = useMemo(
+    () => isLyricsWrittenInLatinNonEnglish(syncedLines, lyricsDisplaySettings.translationLanguagePriority[0]),
+    [syncedLines, lyricsDisplaySettings.translationLanguagePriority]
+  )
   const displayedSyncedLines = useMemo(
     () => getSyncedLyricsDisplayLines(syncedLines, { durationSeconds: duration }),
     [duration, syncedLines]
   )
   const compensatedTime = useMemo(
-    () => getCompensatedLyricsTime(currentTime, duration, effectiveDelayMs),
-    [currentTime, duration, effectiveDelayMs]
+    () => getCompensatedLyricsTime(currentTime, duration, effectiveDelayMs, lyricsDisplaySettings.syncOffsetSec),
+    [currentTime, duration, effectiveDelayMs, lyricsDisplaySettings.syncOffsetSec]
   )
   const syncedLyricsTiming = useMemo(
     () => resolveSyncedLyricsTiming(syncedLines, compensatedTime, { durationSeconds: duration }),
@@ -113,7 +120,7 @@ export default function InfoSidebar() {
         <>
           <p className="info-lyrics-meta">
             Source: {bodyState.sourceLabel}
-            {' • Synced'}
+            {' â€¢ Synced'}
             {bodyState.cached ? ' (cached)' : ''}
           </p>
 
@@ -140,8 +147,9 @@ export default function InfoSidebar() {
                   currentTimeSeconds={compensatedTime}
                   isActive={displayLine.kind === 'lyric' && displayLine.displayIndex === activeSyncedLineIndex}
                   settings={lyricsDisplaySettings}
+                  isLatinNonEnglish={isLatinNonEnglish}
                   seekTimeSeconds={displayLine.kind === 'lyric'
-                    ? getLyricsLineSeekTimeSeconds(displayLine.timestampMs, duration, effectiveDelayMs)
+                    ? getLyricsLineSeekTimeSeconds(displayLine.timestampMs, duration, effectiveDelayMs, lyricsDisplaySettings.syncOffsetSec)
                     : null}
                   onSeek={handleLyricsLineSeek}
                 />
@@ -157,7 +165,7 @@ export default function InfoSidebar() {
         <>
           <p className="info-lyrics-meta">
             Source: {bodyState.sourceLabel}
-            {' • Unsynced'}
+            {' â€¢ Unsynced'}
             {bodyState.cached ? ' (cached)' : ''}
           </p>
           <pre className="info-lyrics-plain">{bodyState.plainLyrics}</pre>
@@ -170,7 +178,7 @@ export default function InfoSidebar() {
         <>
           <p className="info-lyrics-meta">
             Source: {bodyState.sourceLabel}
-            {' • Unsynced'}
+            {' â€¢ Unsynced'}
             {bodyState.cached ? ' (cached)' : ''}
           </p>
           <div className="info-lyrics-state">

@@ -10,6 +10,10 @@ import {
   resolveLyricsWordTiming,
   type SyncedLyricsDisplayLine
 } from '../../utils/lyricsPresentation'
+import {
+  extractPronunciationText,
+  isLyricsWrittenInLatinNonEnglish
+} from '../../utils/lyricsPronunciation'
 
 interface LyricsLineContentProps {
   displayLine: SyncedLyricsDisplayLine
@@ -19,6 +23,7 @@ interface LyricsLineContentProps {
   seekTimeSeconds?: number | null
   seekTabIndex?: number
   onSeek?: (timeSeconds: number) => void
+  isLatinNonEnglish?: boolean
 }
 
 function renderTextWithFurigana(
@@ -60,7 +65,8 @@ export default function LyricsLineContent({
   settings,
   seekTimeSeconds = null,
   seekTabIndex,
-  onSeek
+  onSeek,
+  isLatinNonEnglish: isLatinNonEnglishProp
 }: LyricsLineContentProps) {
   if (displayLine.kind === 'gap') {
     const progress = getSyncedLyricsGapProgress(displayLine, currentTimeSeconds)
@@ -81,46 +87,97 @@ export default function LyricsLineContent({
   const translation = settings.translationsEnabled
     ? getPreferredLyricsTranslation(line, settings.translationLanguagePriority)
     : null
+  const isLatinNonEnglish = isLatinNonEnglishProp !== undefined
+    ? isLatinNonEnglishProp
+    : isLyricsWrittenInLatinNonEnglish([line], settings.translationLanguagePriority[0])
+  const pronunciation = !isLatinNonEnglish && (settings.romanizationEnabled || settings.pronunciationLeadEnabled)
+    ? extractPronunciationText(line, settings.romanizationEnabled || settings.pronunciationLeadEnabled)
+    : null
+
   const hasRichExtra = hasEnabledLyricsLineExtra(line, settings)
   const contentClassName = [
     'lyrics-line-content',
-    hasRichExtra ? 'has-rich-lyrics' : ''
+    hasRichExtra ? 'has-rich-lyrics' : '',
+    settings.pronunciationLeadEnabled ? 'has-pronunciation-lead' : '',
+    isLatinNonEnglish ? 'is-latin-non-english' : ''
   ].join(' ').trim()
   const normalizedSeekTime = typeof seekTimeSeconds === 'number' && Number.isFinite(seekTimeSeconds)
     ? seekTimeSeconds
     : null
 
+  const nativeTextNode = (
+    <span className={settings.pronunciationLeadEnabled && pronunciation ? 'lyrics-line-secondary' : 'lyrics-line-main'}>
+      {settings.voiceLabelsEnabled && line.voice && (
+        <span className="lyrics-line-voice">{line.voice}</span>
+      )}
+      {words.length > 0 ? (
+        <span className="lyrics-word-sequence">
+          {words.map((word, index) => {
+            const wordState = getLyricsWordDisplayState(index, wordTiming)
+            return (
+              <span
+                key={`${word.timestampMs}-${index}`}
+                className={[
+                  'lyrics-word',
+                  wordState !== 'idle' ? `is-${wordState}` : ''
+                ].join(' ').trim()}
+              >
+                {renderTextWithFurigana(word.text, word.furigana, settings.furiganaEnabled)}
+              </span>
+            )
+          })}
+        </span>
+      ) : (
+        <span className="lyrics-line-text">
+          {renderTextWithFurigana(line.text, line.furigana, settings.furiganaEnabled)}
+        </span>
+      )}
+    </span>
+  )
+
+  const pronunciationNode = pronunciation ? (
+    <span
+      className={
+        settings.pronunciationLeadEnabled
+          ? 'lyrics-line-main lyrics-line-pronounce is-lead'
+          : 'lyrics-line-secondary lyrics-line-pronounce'
+      }
+    >
+      {pronunciation}
+    </span>
+  ) : null
+
   const content = (
     <>
-      <span className="lyrics-line-main">
-        {settings.voiceLabelsEnabled && line.voice && (
-          <span className="lyrics-line-voice">{line.voice}</span>
-        )}
-        {words.length > 0 ? (
-          <span className="lyrics-word-sequence">
-            {words.map((word, index) => {
-              const wordState = getLyricsWordDisplayState(index, wordTiming)
-              return (
-                <span
-                  key={`${word.timestampMs}-${index}`}
-                  className={[
-                    'lyrics-word',
-                    wordState !== 'idle' ? `is-${wordState}` : ''
-                  ].join(' ').trim()}
-                >
-                  {renderTextWithFurigana(word.text, word.furigana, settings.furiganaEnabled)}
-                </span>
-              )
-            })}
-          </span>
-        ) : (
-          <span className="lyrics-line-text">
-            {renderTextWithFurigana(line.text, line.furigana, settings.furiganaEnabled)}
-          </span>
-        )}
-      </span>
-      {translation && (
-        <span className="lyrics-line-translation">{translation.text}</span>
+      {isLatinNonEnglish ? (
+        // Case 3: Available lyrics is not English but written in English
+        // Pronounce (main line) is bigger with animations, no original, translation smallest
+        <>
+          {nativeTextNode}
+          {translation && (
+            <span className="lyrics-line-translation">{translation.text}</span>
+          )}
+        </>
+      ) : settings.pronunciationLeadEnabled && pronunciation ? (
+        // Case 1: Pronounce is lead
+        // Pronounce bigger, original slightly smaller, translation smallest
+        <>
+          {pronunciationNode}
+          {nativeTextNode}
+          {translation && (
+            <span className="lyrics-line-translation">{translation.text}</span>
+          )}
+        </>
+      ) : (
+        // Case 2: Original is lead (or no pronunciation available)
+        // Original bigger, pronounce slightly smaller, translation smallest
+        <>
+          {nativeTextNode}
+          {pronunciationNode}
+          {translation && (
+            <span className="lyrics-line-translation">{translation.text}</span>
+          )}
+        </>
       )}
     </>
   )

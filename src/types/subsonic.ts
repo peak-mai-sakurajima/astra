@@ -1,4 +1,10 @@
-export type TrackSourceType = 'local' | 'subsonic' | 'jellyfin'
+export type TrackSourceType =
+  | 'local'
+  | 'subsonic'
+  | 'jellyfin'
+  | 'network'
+  | 'apple_music'
+  | 'youtube_music'
 
 export type SubsonicSourceLastStatus =
   | 'unknown'

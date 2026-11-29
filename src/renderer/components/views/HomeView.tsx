@@ -13,6 +13,7 @@ import AlbumArtwork from '../library/AlbumArtwork'
 import HomeBinaryClock from '../home/HomeBinaryClock'
 import CreatePlaylistModal from '../playlists/CreatePlaylistModal'
 import PlaylistCover from '../playlists/PlaylistCover'
+import HomeAlgorithmicFeed from '../home/HomeAlgorithmicFeed'
 import type { DynamicPlaylistRulesV2 } from '../../../shared/playlists/dynamicPlaylist'
 import { isGenericArtistName } from '../../../shared/library/artistCredits'
 
@@ -1247,6 +1248,8 @@ export default function HomeView() {
             </div>
           </div>
         </section>
+
+        <HomeAlgorithmicFeed />
 
         <section className="home-section" data-controller-group="home-recent-tracks" data-controller-axis="horizontal">
           <div className="home-section-header">

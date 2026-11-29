@@ -6,11 +6,15 @@ import { useAudioSettingsStore } from '../../stores/audioSettingsStore'
 import { useLyricsStore } from '../../stores/lyricsStore'
 import { useLyricsDisplaySettingsStore } from '../../stores/lyricsDisplaySettingsStore'
 import { useLyricsSyncedView } from '../../hooks/useLyricsSyncedView'
+import { useLyricsEnrichment } from '../../hooks/useLyricsEnrichment'
+import { useLyricsAnimationAppearance } from '../../hooks/useLyricsAnimationAppearance'
 import AlbumArtwork from '../library/AlbumArtwork'
 import WaveformSeekBar from '../player/WaveformSeekBar'
 import VolumeControl from '../player/VolumeControl'
 import FullscreenAmbientSpectrum from './FullscreenAmbientSpectrum'
 import LyricsLineContent from '../lyrics/LyricsLineContent'
+import { SoronaLyricsFullscreen, SoronaLyricsPane } from '../lyrics/SoronaLyricsStage'
+import { isLyricsWrittenInLatinNonEnglish } from '../../utils/lyricsPronunciation'
 import { usePlaybackClock } from '../../hooks/usePlaybackClock'
 import type { PresencePhase } from '../../hooks/usePresence'
 import { getFullscreenBackdropArtworkCandidates } from '../../utils/fullscreenBackdropArtwork'
@@ -145,25 +149,14 @@ function FullscreenLyricsFocusBand({
   const lyricsResult = useLyricsStore((s) => s.currentResult)
   const lyricsIsLoading = useLyricsStore((s) => s.isLoading)
   const lyricsStoreError = useLyricsStore((s) => s.errorMessage)
-  const loadLyricsForTrack = useLyricsStore((s) => s.loadForTrack)
   const lyricsDisplaySettings = useLyricsDisplaySettingsStore((s) => s.settings)
-  const lastLyricsRequestKeyRef = useRef<string | null>(null)
+  const { appearance: lyricsAnimation } = useLyricsAnimationAppearance()
+  useLyricsEnrichment()
   const hideLyricsContentTimeoutRef = useRef<number | null>(null)
   const bandRef = useRef<HTMLElement | null>(null)
   const openBandHeightRef = useRef(0)
   const prevShowLyricsRef = useRef(showLyrics)
   const [shouldRenderLyricsContent, setShouldRenderLyricsContent] = useState(showLyrics)
-
-  const lyricsQuery = useMemo(
-    () => buildLyricsQuery(currentTrack),
-    [
-      currentTrack?.path,
-      currentTrack?.title,
-      currentTrack?.artist,
-      currentTrack?.album,
-      currentTrack?.duration
-    ]
-  )
 
   const activeLyricsResult = useMemo(() => (
     getActiveLyricsResult(currentTrack?.path ?? null, lyricsTrackPath, lyricsResult)
@@ -178,9 +171,13 @@ function FullscreenLyricsFocusBand({
   }), [activeLyricsResult, currentTrack, lyricsIsLoading, lyricsStoreError])
 
   const syncedLines = bodyState.kind === 'hit_synced' ? bodyState.syncedLines : []
+  const isLatinNonEnglish = useMemo(
+    () => isLyricsWrittenInLatinNonEnglish(syncedLines, lyricsDisplaySettings.translationLanguagePriority[0]),
+    [syncedLines, lyricsDisplaySettings.translationLanguagePriority]
+  )
   const compensatedTime = useMemo(
-    () => getCompensatedLyricsTime(currentTime, duration, effectiveDelayMs),
-    [currentTime, duration, effectiveDelayMs]
+    () => getCompensatedLyricsTime(currentTime, duration, effectiveDelayMs, lyricsDisplaySettings.syncOffsetSec),
+    [currentTime, duration, effectiveDelayMs, lyricsDisplaySettings.syncOffsetSec]
   )
   const displayedSyncedLines = useMemo(
     () => getSyncedLyricsDisplayLines(syncedLines, { durationSeconds: duration }),
@@ -224,18 +221,6 @@ function FullscreenLyricsFocusBand({
     setFollowPaused(false)
     void seek(seekTimeSeconds)
   }, [seek, setFollowPaused])
-
-  useEffect(() => {
-    if (!showLyrics) {
-      lastLyricsRequestKeyRef.current = null
-      return
-    }
-
-    const requestKey = getLyricsRequestKey(lyricsQuery)
-    if (lastLyricsRequestKeyRef.current === requestKey) return
-    lastLyricsRequestKeyRef.current = requestKey
-    void loadLyricsForTrack(lyricsQuery)
-  }, [loadLyricsForTrack, lyricsQuery, showLyrics])
 
   useEffect(() => {
     if (hideLyricsContentTimeoutRef.current !== null) {
@@ -287,8 +272,8 @@ function FullscreenLyricsFocusBand({
     if (wasShown && !showLyrics) {
       const start = openBandHeightRef.current
       if (start > 0) {
-        // Animate real height (not max-height) so short content — unsynced/empty
-        // states — collapses from the full height too, instead of snapping to its
+        // Animate real height (not max-height) so short content - unsynced/empty
+        // states - collapses from the full height too, instead of snapping to its
         // content height the moment flex-grow drops and then "bouncing".
         el.style.transition = 'none'
         el.style.maxHeight = 'none'
@@ -343,8 +328,9 @@ function FullscreenLyricsFocusBand({
                   currentTimeSeconds={compensatedTime}
                   isActive={isActiveLine}
                   settings={lyricsDisplaySettings}
+                  isLatinNonEnglish={isLatinNonEnglish}
                   seekTimeSeconds={displayLine.kind === 'lyric'
-                    ? getLyricsLineSeekTimeSeconds(displayLine.timestampMs, duration, effectiveDelayMs)
+                    ? getLyricsLineSeekTimeSeconds(displayLine.timestampMs, duration, effectiveDelayMs, lyricsDisplaySettings.syncOffsetSec)
                     : null}
                   onSeek={handleLyricsLineSeek}
                 />
@@ -378,6 +364,8 @@ function FullscreenLyricsFocusBand({
       className="fullscreen-lyrics-focus-band"
       aria-hidden={!showLyrics}
       aria-label="Lyrics"
+      {...lyricsAnimation.attributes}
+      style={lyricsAnimation.style}
     >
       {shouldRenderLyricsContent && (
         <>
@@ -509,6 +497,7 @@ export default function FullscreenMode({ presencePhase }: { presencePhase: Prese
   const toggleShuffle = usePlayerStore((s) => s.toggleShuffle)
   const toggleRepeat = usePlayerStore((s) => s.toggleRepeat)
   const resolvedQueueLength = usePlayerStore((s) => s.getResolvedQueueLength())
+  const loadLyricsForTrack = useLyricsStore((s) => s.loadForTrack)
 
   const favorites = useLibraryStore((s) => s.favorites)
   const toggleFavorite = useLibraryStore((s) => s.toggleFavorite)
@@ -523,14 +512,26 @@ export default function FullscreenMode({ presencePhase }: { presencePhase: Prese
   const [isBackdropCrossfading, setIsBackdropCrossfading] = useState(false)
   const [heroPhase, setHeroPhase] = useState<HeroPhase>('steady')
   const [fullscreenTitleOverflows, setFullscreenTitleOverflows] = useState(false)
+  const [isLyricsFullscreen, setIsLyricsFullscreen] = useState(false)
 
   const backdropRequestTokenRef = useRef(0)
   const previousTrackIdRef = useRef<string | null>(currentTrack?.id ?? null)
   const enterResetTimeoutRef = useRef<number | null>(null)
   const backdropCrossfadeTimeoutRef = useRef<number | null>(null)
   const heroEnterRafRef = useRef<number | null>(null)
+  const lastLyricsRequestKeyRef = useRef<string | null>(null)
   const fullscreenTitleOuterRef = useRef<HTMLHeadingElement>(null)
   const fullscreenTitleInnerRef = useRef<HTMLSpanElement>(null)
+  const lyricsQuery = useMemo(
+    () => buildLyricsQuery(currentTrack),
+    [
+      currentTrack?.path,
+      currentTrack?.title,
+      currentTrack?.artist,
+      currentTrack?.album,
+      currentTrack?.duration
+    ]
+  )
 
   const isPlaying = playbackState === 'playing'
   const isLoadingTrack = playbackState === 'loading'
@@ -587,19 +588,43 @@ export default function FullscreenMode({ presencePhase }: { presencePhase: Prese
 
       if (e.key === 'Escape') {
         e.preventDefault()
+        if (isLyricsFullscreen) {
+          setIsLyricsFullscreen(false)
+          return
+        }
         setFullscreen(false)
         return
       }
 
       if (!e.metaKey && !e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'l') {
         e.preventDefault()
+        if (isLyricsFullscreen) {
+          setIsLyricsFullscreen(false)
+          return
+        }
         toggleFullscreenLyricsVisible()
       }
     }
 
     document.addEventListener('keydown', handleKeyDown)
     return () => document.removeEventListener('keydown', handleKeyDown)
-  }, [isExiting, setFullscreen, toggleFullscreenLyricsVisible])
+  }, [isExiting, isLyricsFullscreen, setFullscreen, toggleFullscreenLyricsVisible])
+
+  useEffect(() => {
+    if (!showLyricsDock) setIsLyricsFullscreen(false)
+  }, [showLyricsDock])
+
+  useEffect(() => {
+    if (!showLyricsDock) {
+      lastLyricsRequestKeyRef.current = null
+      return
+    }
+
+    const requestKey = getLyricsRequestKey(lyricsQuery)
+    if (lastLyricsRequestKeyRef.current === requestKey) return
+    lastLyricsRequestKeyRef.current = requestKey
+    void loadLyricsForTrack(lyricsQuery)
+  }, [loadLyricsForTrack, lyricsQuery, showLyricsDock])
 
   useEffect(() => {
     checkFullscreenTitleOverflow()
@@ -722,7 +747,7 @@ export default function FullscreenMode({ presencePhase }: { presencePhase: Prese
 
   return (
     <div
-      className="fullscreen-overlay"
+      className={`fullscreen-overlay${isLyricsFullscreen ? ' lyrics-fullscreen' : ''}`}
       data-presence={presencePhase}
       role="dialog"
       aria-modal="true"
@@ -764,6 +789,7 @@ export default function FullscreenMode({ presencePhase }: { presencePhase: Prese
         title="Exit fullscreen"
         aria-label="Exit fullscreen"
         disabled={isExiting}
+        style={isLyricsFullscreen ? { display: 'none' } : undefined}
       >
         <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor">
           <path d="M5 16h3v3h2v-5H5v2zm3-8H5v2h5V5H8v3zm6 11h2v-3h3v-2h-5v5zm2-11V5h-2v5h5V8h-3z" />
@@ -771,10 +797,13 @@ export default function FullscreenMode({ presencePhase }: { presencePhase: Prese
       </button>
 
       <div className="fullscreen-content" inert={isExiting} aria-hidden={isExiting}>
-        <div className={`fullscreen-stage ${showLyricsDock ? 'lyrics-open' : ''}`}>
-          <div
-            className={`fullscreen-hero fullscreen-hero-${heroPhase}${showLyricsDock ? ' lyrics-active' : ''}`}
-          >
+        {isLyricsFullscreen ? (
+          <SoronaLyricsFullscreen onCollapse={() => setIsLyricsFullscreen(false)} />
+        ) : (
+          <div className={`fullscreen-stage${showLyricsDock ? ' lyrics-pane-open' : ''}`}>
+            <div
+              className={`fullscreen-hero fullscreen-hero-${heroPhase}${showLyricsDock ? ' lyrics-pane-open' : ''}`}
+            >
             <div
               className="fullscreen-hero-topbar"
               data-controller-group="fullscreen-topbar"
@@ -816,8 +845,8 @@ export default function FullscreenMode({ presencePhase }: { presencePhase: Prese
                     {currentTrack?.title ?? 'No track playing'}
                   </span>
                 </h1>
-                <p className="fullscreen-artist">{currentTrack?.artist ?? '\u2014'}</p>
-                <p className="fullscreen-album">{currentTrack?.album ?? '\u2014'}</p>
+                <p className="fullscreen-artist">{currentTrack?.artist ?? '-'}</p>
+                <p className="fullscreen-album">{currentTrack?.album ?? '-'}</p>
                 {(showAtmosBadge || showEclipsaBadge || isMultichannel) && (
                   <div className="fullscreen-audio-badges">
                     {showAtmosBadge && (
@@ -843,10 +872,16 @@ export default function FullscreenMode({ presencePhase }: { presencePhase: Prese
               </div>
             </div>
 
-            <FullscreenLyricsFocusBand
-              currentTrack={currentTrack}
-              showLyrics={showLyricsDock}
-            />
+            {!showLyricsDock && (
+              <FullscreenLyricsFocusBand
+                currentTrack={currentTrack}
+                showLyrics={false}
+              />
+            )}
+
+            {showLyricsDock && (
+              <SoronaLyricsPane onExpand={() => setIsLyricsFullscreen(true)} />
+            )}
 
             <div className="fullscreen-console">
               <div
@@ -975,26 +1010,29 @@ export default function FullscreenMode({ presencePhase }: { presencePhase: Prese
                 </div>
   
                 <div className="fullscreen-file-readout" aria-hidden={!currentTrack}>
-                  <span>{currentTrack?.format?.toUpperCase() ?? '—'}</span>
-                  <span>{currentTrack?.bitDepth ? `${currentTrack.bitDepth}-bit` : '—'}</span>
+                  <span>{currentTrack?.format?.toUpperCase() ?? '-'}</span>
+                  <span>{currentTrack?.bitDepth ? `${currentTrack.bitDepth}-bit` : '-'}</span>
                   <span>
                     {currentTrack?.sampleRate
                       ? `${(currentTrack.sampleRate / 1000).toFixed(1)} kHz`
-                      : '—'}
+                      : '-'}
                   </span>
                 </div>
               </div>
             </div>
           </div>
         </div>
+        )}
       </div>
 
-      <FullscreenNextCueOverlay
-        nextTrack={nextTrack}
-        playbackState={playbackState}
-        repeat={repeat}
-        setHeroPhase={setHeroPhase}
-      />
+      {!isLyricsFullscreen && (
+        <FullscreenNextCueOverlay
+          nextTrack={nextTrack}
+          playbackState={playbackState}
+          repeat={repeat}
+          setHeroPhase={setHeroPhase}
+        />
+      )}
     </div>
   )
 }

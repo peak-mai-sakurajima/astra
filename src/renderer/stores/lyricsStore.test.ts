@@ -5,7 +5,15 @@ import {
   putLyricsResultInCache,
   useLyricsStore
 } from './lyricsStore.ts'
-import type { LyricsLookupResult, LyricsStatus, LyricsTrackQuery } from '../../types/lyrics.ts'
+import type {
+  LyricsEnrichRequest,
+  LyricsEnrichResponse,
+  LyricsLookupResult,
+  LyricsSourceCandidate,
+  LyricsSourceReport,
+  LyricsStatus,
+  LyricsTrackQuery
+} from '../../types/lyrics.ts'
 
 function makeStatus(): LyricsStatus {
   return {
@@ -61,18 +69,26 @@ function resetLyricsStore(): void {
     resultByTrackPath: {},
     currentTrackPath: null,
     currentResult: null,
+    lastQuery: null,
     isLoading: false,
     isInitialized: false,
-    errorMessage: ''
+    errorMessage: '',
+    discoveredSources: [],
+    sourceReports: [],
+    discoveredTrackPath: null,
+    isDiscoveringSources: false
   })
 }
 
 type LyricsApiMock = {
   getStatus: () => Promise<LyricsStatus>
-  setEnabled: () => Promise<LyricsStatus>
+  setEnabled: (enabled: boolean) => Promise<LyricsStatus>
   setLrclibBaseUrl: (baseUrl: string) => Promise<LyricsStatus>
   getForTrack: (query: LyricsTrackQuery) => Promise<LyricsLookupResult>
   refreshForTrack: (query: LyricsTrackQuery) => Promise<LyricsLookupResult>
+  discoverSources?: (query: LyricsTrackQuery) => Promise<LyricsSourceCandidate[]>
+  discoverSourceReports?: (query: LyricsTrackQuery) => Promise<LyricsSourceReport[]>
+  enrich?: (request: LyricsEnrichRequest) => Promise<LyricsEnrichResponse>
   resetToDefaults: () => Promise<LyricsStatus>
   onStatus: () => () => void
 }
@@ -80,10 +96,13 @@ type LyricsApiMock = {
 function installLyricsApiMock(overrides: Partial<LyricsApiMock> = {}): void {
   const lyricsApi: LyricsApiMock = {
     getStatus: async () => makeStatus(),
-    setEnabled: async () => makeStatus(),
+    setEnabled: async (enabled: boolean) => ({ ...makeStatus(), enabled }),
     setLrclibBaseUrl: async (baseUrl: string) => ({ ...makeStatus(), lrclibBaseUrl: baseUrl }),
     getForTrack: async (query: LyricsTrackQuery) => makeResult(query.path),
     refreshForTrack: async (query: LyricsTrackQuery) => makeResult(query.path),
+    discoverSources: async () => [],
+    discoverSourceReports: async () => [],
+    enrich: async () => ({ lines: [], detectedLanguage: null }),
     resetToDefaults: async () => makeStatus(),
     onStatus: () => () => {},
     ...overrides
@@ -223,4 +242,107 @@ test('refreshForTrack surfaces explicit transient LRCLIB errors', async () => {
 
   assert.deepEqual(state.currentResult, transientResult)
   assert.equal(state.errorMessage, transientResult.status === 'transient_error' ? transientResult.message : '')
+})
+
+test('setEnabled retries the current track after online lyrics are enabled', async () => {
+  const query = makeQuery('/music/online-lyrics.flac')
+  let refreshedQuery: LyricsTrackQuery | null = null
+  installLyricsApiMock({
+    setEnabled: async (enabled) => ({ ...makeStatus(), enabled }),
+    getForTrack: async () => ({ status: 'not_found', reason: 'online-disabled' }),
+    refreshForTrack: async (refreshed) => {
+      refreshedQuery = refreshed
+      return makeResult(refreshed.path)
+    }
+  })
+  resetLyricsStore()
+
+  await useLyricsStore.getState().loadForTrack(query)
+  await useLyricsStore.getState().setEnabled(true)
+
+  assert.deepEqual(refreshedQuery, query)
+  assert.equal(useLyricsStore.getState().currentResult?.status, 'hit')
+})
+
+test('discoverSources stores full sourceReports and filters available candidates', async () => {
+  const hitPayload = {
+    source: 'lrclib' as const,
+    provider: 'lrclib' as const,
+    format: 'lrc' as const,
+    plainLyrics: 'Hello',
+    syncedLyrics: '[00:01.00] Hello',
+    syncedLines: [{ timestampMs: 1_000, text: 'Hello' }]
+  }
+  const reports: LyricsSourceReport[] = [
+    {
+      source: 'bLyrics-richsynced',
+      provider: 'blyrics',
+      label: 'Better Lyrics',
+      syncType: 'syllable',
+      availability: 'not_available',
+      message: null,
+      cached: false,
+      lyrics: null
+    },
+    {
+      source: 'lrclib-synced',
+      provider: 'lrclib',
+      label: 'LRCLib',
+      syncType: 'line',
+      availability: 'available',
+      message: null,
+      cached: false,
+      lyrics: hitPayload
+    }
+  ]
+
+  installLyricsApiMock({
+    discoverSourceReports: async () => reports
+  })
+  resetLyricsStore()
+
+  const available = await useLyricsStore.getState().discoverSources(makeQuery('/music/reports.flac'))
+  const state = useLyricsStore.getState()
+  assert.equal(state.sourceReports.length, 2)
+  assert.equal(available.length, 1)
+  assert.equal(available[0]?.source, 'lrclib-synced')
+})
+
+test('enrichLyricsForTrack merges translations and romanizations onto synced lines', async () => {
+  const path = '/music/jp-track.flac'
+  const syncedResult: LyricsLookupResult = {
+    status: 'hit',
+    cached: false,
+    lyrics: {
+      source: 'lrclib',
+      provider: 'lrclib',
+      format: 'lrc',
+      plainLyrics: '\u591c\u306b\u99c6\u3051\u308b',
+      syncedLyrics: '[00:01.00] \u591c\u306b\u99c6\u3051\u308b',
+      syncedLines: [{ timestampMs: 1_000, text: '\u591c\u306b\u99c6\u3051\u308b' }]
+    }
+  }
+
+  installLyricsApiMock({
+    getForTrack: async () => syncedResult,
+    enrich: async () => ({
+      lines: [{ index: 0, translation: 'Run into the night', romanization: 'Yoru ni kakeru' }],
+      detectedLanguage: 'ja'
+    })
+  })
+  resetLyricsStore()
+
+  await useLyricsStore.getState().loadForTrack(makeQuery(path))
+  await useLyricsStore.getState().enrichLyricsForTrack(path, {
+    targetLanguage: 'en',
+    needTranslation: true,
+    needRomanization: true
+  })
+
+  const current = useLyricsStore.getState().currentResult
+  assert.equal(current?.status, 'hit')
+  if (current?.status === 'hit') {
+    assert.equal(current.lyrics.syncedLines[0]?.romanization, 'Yoru ni kakeru')
+    assert.deepEqual(current.lyrics.syncedLines[0]?.translations, [{ lang: 'en', text: 'Run into the night' }])
+  }
 })

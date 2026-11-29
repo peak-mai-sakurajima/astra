@@ -45,6 +45,24 @@ export const SETTINGS_SECTIONS = [
     ]
   },
   {
+    id: 'streaming',
+    label: 'Streaming Accounts',
+    keywords: [
+      'apple music',
+      'youtube music',
+      'cloud services',
+      'streaming accounts',
+      'streaming',
+      'cloud',
+      'atmos',
+      'dolby atmos',
+      'lossless',
+      'hi-res',
+      'catalog',
+      'match'
+    ]
+  },
+  {
     id: 'analyzer',
     label: 'Analyzer',
     keywords: ['fft', 'visualizer', 'pitch lock', 'oscilloscope', 'spectrum', 'equalizer', 'eq', 'waveform']
@@ -128,11 +146,12 @@ export const NON_HIDDEN_SETTINGS_SECTIONS = SETTINGS_SECTIONS.filter(
 export interface NavEntry {
   id: string
   label: string
-  view: 'home' | 'library' | 'stats' | 'graph' | 'eq' | 'settings' | 'playlist'
+  view: 'home' | 'search' | 'library' | 'stats' | 'graph' | 'eq' | 'settings' | 'playlist'
   keywords: string[]
 }
 
 export const NAV_ENTRIES: NavEntry[] = [
+  { id: 'nav:search', label: 'Worldwide Search', view: 'search', keywords: ['search', 'online', 'find', 'catalog', 'youtube music', 'apple music', 'stream'] },
   { id: 'nav:eq', label: 'Equalizer', view: 'eq', keywords: ['eq', 'equalizer', 'bands', 'frequency', 'bass', 'treble'] },
   { id: 'nav:graph', label: 'Library Graph', view: 'graph', keywords: ['graph', 'network', 'artists', 'relationships', 'collab', 'collaboration', 'map'] },
   { id: 'nav:stats', label: 'Listening Stats', view: 'stats', keywords: ['stats', 'listening', 'history', 'plays', 'play count', 'time'] },

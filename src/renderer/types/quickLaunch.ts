@@ -117,6 +117,12 @@ export interface QuickLaunchSeeAllResult {
   query: string
 }
 
+export interface QuickLaunchSeeAllOnlineResult {
+  kind: 'see-all-online'
+  id: 'see-all-online'
+  query: string
+}
+
 export type QuickLaunchResult =
   | QuickLaunchSettingResult
   | QuickLaunchTrackResult
@@ -125,3 +131,4 @@ export type QuickLaunchResult =
   | QuickLaunchPlaylistResult
   | QuickLaunchNavResult
   | QuickLaunchSeeAllResult
+  | QuickLaunchSeeAllOnlineResult

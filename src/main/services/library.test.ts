@@ -512,6 +512,60 @@ test('detailed listening checkpoints qualify once, stay idempotent, and reset wi
   assert.equal(library.getRecentlyPlayed(10).filter((track) => track.path === trackPath).length, 1)
 })
 
+test('online listening sessions replace placeholder IDs with resolved metadata', async (t) => {
+  await setupEmptyLibrary(t)
+
+  const status = library.getListeningHistoryStatus()
+  const trackPath = 'youtube_music://cCUwyAB-_24'
+  await library.checkpointListeningSession({
+    generation: status.generation,
+    sessionKey: 'ytm-session',
+    segmentKey: 'ytm-segment',
+    trackPath,
+    sourcePlaylistId: null,
+    title: 'cCUwyAB-_24',
+    artist: 'Unknown Artist',
+    album: 'Unknown Album',
+    sessionStartedAt: 2_000_000,
+    segmentStartedAt: 2_000_000,
+    observedAt: 2_020_000,
+    sessionListenedSeconds: 20,
+    segmentListenedSeconds: 20,
+    trackDurationSeconds: 183,
+    qualificationEligible: true
+  })
+
+  const placeholder = library.getRecentlyPlayed(1)[0]
+  assert.equal(placeholder?.title, 'cCUwyAB-_24')
+  assert.equal(placeholder?.artist, 'Unknown Artist')
+
+  library.updateOnlineListeningSessionMetadata(trackPath, {
+    title: 'all in all',
+    artist: 'ded reception',
+    album: 'all in all - Single',
+    duration: 183
+  })
+
+  const resolved = library.getRecentlyPlayed(1)[0]
+  assert.equal(resolved?.title, 'all in all')
+  assert.equal(resolved?.artist, 'ded reception')
+  assert.equal(resolved?.album, 'all in all - Single')
+  assert.equal(resolved?.duration, 183)
+
+  library.updateOnlineListeningSessionMetadata(trackPath, {
+    title: 'cCUwyAB-_24',
+    artist: 'Unknown Artist',
+    album: 'Unknown Album',
+    duration: 0
+  })
+
+  const preserved = library.getRecentlyPlayed(1)[0]
+  assert.equal(preserved?.title, 'all in all')
+  assert.equal(preserved?.artist, 'ded reception')
+  assert.equal(preserved?.album, 'all in all - Single')
+  assert.equal(preserved?.duration, 183)
+})
+
 test('short-track qualification requires natural completion and uses a bounded tolerance', async (t) => {
   await setupEmptyLibrary(t)
 

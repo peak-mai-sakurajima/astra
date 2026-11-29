@@ -7,6 +7,7 @@ import { usePlayerStore } from '../../stores/playerStore'
 import { usePlaylistStore } from '../../stores/playlistStore'
 import { useUIStore } from '../../stores/uiStore'
 import { usePresence } from '../../hooks/usePresence'
+import type { TrackSourceType } from '../../../types/subsonic'
 
 interface DraftField {
   value: string
@@ -58,7 +59,7 @@ interface TrackRecord {
   track_number: number | null
   disc_number: number | null
   artwork_hash: string | null
-  source_type?: 'local' | 'subsonic' | 'jellyfin'
+  source_type?: TrackSourceType
 }
 
 const EMPTY_TRACK_PATHS: string[] = []

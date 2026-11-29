@@ -98,6 +98,7 @@ export interface NativeAudioControllerOptions {
   unavailableReason?: string | null
   eventPolling?: boolean
   resolveBinary?: NativeAudioBinaryResolver
+  resolveStreamPath?: (path: string) => Promise<string | null>
   runProbe?: (file: string, args: string[], signal: AbortSignal) => Promise<string>
   runDecode?: (file: string, args: string[], signal: AbortSignal) => Promise<Buffer>
 }
@@ -127,6 +128,7 @@ interface DecodedPcmTrack {
 interface DecodeFileOptions {
   backendKind?: NativeAudioBackendKind
   signal: AbortSignal
+  resolveStreamPath?: (path: string) => Promise<string | null>
 }
 
 interface LoadedTrackRequest {
@@ -933,6 +935,7 @@ export function createNativeAudioController(
     reasonUnavailable: fallbackUnavailableReason
   }
   const binaryResolver = options.resolveBinary ?? resolveBinary
+  const resolveStreamPath = options.resolveStreamPath
   const runProbe = options.runProbe ?? ((file, args, signal) => createExecFilePromise(file, args, signal))
   const runDecode = options.runDecode ?? spawnDecodePromise
 
@@ -1190,6 +1193,29 @@ export function createNativeAudioController(
     metadata: NativeAudioTrackMetadata | undefined,
     options: DecodeFileOptions
   ): Promise<DecodedPcmTrack> => {
+    let targetPath = filePath
+    const streamResolver = options.resolveStreamPath ?? resolveStreamPath
+    if (
+      typeof streamResolver === 'function' &&
+      (filePath.startsWith('apple_music://') ||
+        filePath.startsWith('am-') ||
+        filePath.startsWith('youtube_music://') ||
+        filePath.startsWith('ytm-') ||
+        filePath.startsWith('network://') ||
+        filePath.includes('youtube.com') ||
+        filePath.includes('youtu.be'))
+    ) {
+      try {
+        const resolved = await streamResolver(filePath)
+        if (resolved && typeof resolved === 'string') {
+          targetPath = resolved
+        }
+      } catch {}
+    }
+    if (targetPath.startsWith('network://')) {
+      targetPath = targetPath.replace(/^network:\/\/+/, '')
+    }
+
     const binaryResolutionStartedAt = performance.now()
     const [ffprobePath, ffmpegPath] = await Promise.all([
       binaryResolver('ffprobe'),
@@ -1201,12 +1227,14 @@ export function createNativeAudioController(
       throw new Error('FFmpeg/ffprobe could not be resolved for native playback.')
     }
 
+    const isNetworkTarget = targetPath.startsWith('http://') || targetPath.startsWith('https://')
     const probeStartedAt = performance.now()
     const ffprobeStdout = await runProbe(ffprobePath, [
       '-v', 'error',
+      ...(isNetworkTarget ? ['-user_agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'] : []),
       '-show_streams',
       '-of', 'json',
-      filePath
+      targetPath
     ], options.signal)
     const probeMs = Math.round(performance.now() - probeStartedAt)
     throwIfDecodeAborted(options.signal)
@@ -1243,7 +1271,13 @@ export function createNativeAudioController(
 
     const ffmpegArgs = [
       '-v', 'error',
-      '-i', filePath,
+      ...(isNetworkTarget ? [
+        '-reconnect', '1',
+        '-reconnect_streamed', '1',
+        '-reconnect_delay_max', '5',
+        '-user_agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+      ] : []),
+      '-i', targetPath,
       '-map', '0:a:0',
       '-vn',
       '-sn',

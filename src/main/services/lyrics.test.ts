@@ -8,6 +8,7 @@ import {
   resolveEmbeddedLyrics,
   resolveEmbeddedLyricsMetadata,
   type LyricsOnlineLookupProvider,
+  type SoronaOnlineLookupProvider,
   type LyricsServiceLibraryApi
 } from './lyrics.ts'
 import type {
@@ -15,6 +16,7 @@ import type {
   LyricsCacheUpsertInput,
   LyricsTrackOverrideEntry
 } from './library.ts'
+import { createDefaultLyricsSourcePool } from './lyricsPool/index.ts'
 import type { LyricsPayload, LyricsTrackQuery } from '../../types/lyrics.ts'
 
 function makeQuery(overrides: Partial<LyricsTrackQuery> = {}): LyricsTrackQuery {
@@ -106,6 +108,7 @@ function createService(options: {
   embeddedResolver?: (trackPath: string) => Promise<LyricsPayload | null>
   xlrcdbProvider: LyricsOnlineLookupProvider
   lrclibProvider: LyricsOnlineLookupProvider
+  soronaProvider?: SoronaOnlineLookupProvider
 }): LyricsService {
   return new LyricsService({
     enabled: true,
@@ -114,7 +117,8 @@ function createService(options: {
     sidecarLookup: async () => null,
     embeddedResolver: options.embeddedResolver ?? (async () => null),
     xlrcdbProvider: options.xlrcdbProvider,
-    lrclibProvider: options.lrclibProvider
+    lrclibProvider: options.lrclibProvider,
+    soronaProvider: options.soronaProvider
   })
 }
 
@@ -272,6 +276,67 @@ test('LyricsService tries XLRCDB before LRCLIB and caches XLRCDB hits', async ()
   assert.equal(upserts.length, 1)
   assert.equal(upserts[0]?.source, 'xlrcdb')
   assert.equal(upserts[0]?.provider, 'xlrcdb')
+})
+
+test('LyricsService prefers Sorona richsync sources before XLRCDB and caches them', async () => {
+  const upserts: LyricsCacheUpsertInput[] = []
+  const xlrcdbProvider = createProvider([])
+  const lrclibProvider = createProvider([])
+  const soronaProvider: SoronaOnlineLookupProvider = {
+    lookup: async () => ({
+      status: 'hit',
+      sourceKey: 'binimum-richsynced',
+      syncType: 'syllable',
+      filledSourceKeys: ['binimum-richsynced'],
+      lyrics: {
+        source: 'binimum',
+        provider: 'binimum',
+        format: 'lrc',
+        plainLyrics: 'Hello world',
+        syncedLyrics: '[00:01.000]<00:01.000>Hello <00:01.500>world',
+        syncedLines: [{
+          timestampMs: 1000,
+          text: 'Hello world',
+          words: [
+            { timestampMs: 1000, text: 'Hello ' },
+            { timestampMs: 1500, text: 'world' }
+          ]
+        }]
+      }
+    })
+  }
+  const service = createService({
+    libraryApi: createLibraryApi({ upserts }),
+    xlrcdbProvider,
+    lrclibProvider,
+    soronaProvider
+  })
+
+  const result = await service.getForTrack(makeQuery())
+
+  assert.equal(result.status, 'hit')
+  if (result.status !== 'hit') return
+  assert.equal(result.lyrics.source, 'binimum')
+  assert.equal(result.lyrics.syncedLines[0]?.words?.length, 2)
+  assert.equal(xlrcdbProvider.calls.length, 0)
+  assert.equal(lrclibProvider.calls.length, 0)
+  assert.equal(upserts[0]?.source, 'binimum')
+  assert.equal(upserts[0]?.provider, 'binimum')
+})
+
+test('LyricsService falls through to XLRCDB when the Sorona chain misses', async () => {
+  const xlrcdbProvider = createProvider([{ status: 'hit', lyrics: makePayload('xlrcdb', 'XLRCDB lyrics') }])
+  const lrclibProvider = createProvider([])
+  const soronaProvider: SoronaOnlineLookupProvider = {
+    lookup: async () => ({ status: 'not_found' })
+  }
+  const service = createService({ xlrcdbProvider, lrclibProvider, soronaProvider })
+
+  const result = await service.getForTrack(makeQuery())
+
+  assert.equal(result.status, 'hit')
+  assert.equal(result.status === 'hit' ? result.lyrics.source : '', 'xlrcdb')
+  assert.equal(xlrcdbProvider.calls.length, 1)
 })
 
 test('LyricsService falls back to LRCLIB when XLRCDB misses', async () => {
@@ -486,4 +551,162 @@ test('LyricsService keeps valid Enhanced LRC embedded caches cache-first', async
   assert.equal(result.status === 'hit' ? result.cached : false, true)
   assert.equal(embeddedCalls, 0)
   assertEnhancedEmbeddedPayload(result.status === 'hit' ? result.lyrics : null)
+})
+
+test('LyricsService honors a custom online source priority order', async () => {
+  const xlrcdbProvider = createProvider([{ status: 'hit', lyrics: makePayload('xlrcdb', 'XLRCDB lyrics') }])
+  const lrclibProvider = createProvider([{ status: 'hit', lyrics: makePayload('lrclib', 'LRCLIB lyrics') }])
+  const service = createService({ xlrcdbProvider, lrclibProvider })
+
+  service.setSourcePriority(['lrclib', 'xlrcdb', 'binimum', 'unison'])
+  assert.deepEqual(service.getSourcePriority(), ['lrclib', 'xlrcdb', 'binimum', 'unison'])
+
+  const result = await service.getForTrack(makeQuery())
+
+  assert.equal(result.status, 'hit')
+  assert.equal(result.status === 'hit' ? result.lyrics.source : '', 'lrclib')
+  assert.equal(lrclibProvider.calls.length, 1)
+  assert.equal(xlrcdbProvider.calls.length, 0)
+})
+
+test('LyricsService normalizes an invalid online source priority', () => {
+  const service = createService({
+    xlrcdbProvider: createProvider([]),
+    lrclibProvider: createProvider([])
+  })
+
+  assert.deepEqual(service.getSourcePriority(), ['binimum', 'unison', 'xlrcdb', 'lrclib'])
+
+  service.setSourcePriority(['lrclib', 'lrclib', 'unknown' as never])
+  assert.deepEqual(service.getSourcePriority(), ['lrclib', 'binimum', 'unison', 'xlrcdb'])
+})
+
+test('LyricsService discovers only online sources that returned lyrics, in priority order', async () => {
+  const soronaProvider: SoronaOnlineLookupProvider = {
+    lookup: async () => ({ status: 'not_found' }),
+    lookupAll: async () => [
+      { source: 'binimum', status: 'hit', sourceKey: 'binimum-richsynced', syncType: 'syllable', filledSourceKeys: ['binimum-richsynced'], lyrics: {
+        source: 'binimum',
+        provider: 'binimum',
+        format: 'lrc',
+        plainLyrics: 'Binimum line',
+        syncedLyrics: '[00:01.000]<00:01.000>Binimum <00:01.500>line',
+        syncedLines: [{ timestampMs: 1000, text: 'Binimum line', words: [
+          { timestampMs: 1000, text: 'Binimum ' },
+          { timestampMs: 1500, text: 'line' }
+        ] }]
+      } },
+      { source: 'unison', status: 'not_found' }
+    ]
+  }
+  const service = createService({
+    xlrcdbProvider: createProvider([{ status: 'hit', lyrics: makePayload('xlrcdb', 'XLRCDB lyrics') }]),
+    lrclibProvider: createProvider([{ status: 'not_found' }]),
+    soronaProvider
+  })
+
+  const candidates = await service.discoverSources(makeQuery())
+
+  assert.deepEqual(candidates.map((candidate) => candidate.source), ['binimum', 'xlrcdb'])
+  assert.equal(candidates[0]?.syncType, 'syllable')
+  assert.equal(candidates[0]?.label, 'BiniLyrics')
+  assert.equal(candidates[1]?.lyrics.source, 'xlrcdb')
+})
+
+test('LyricsService discovers online sources for a non-default priority order', async () => {
+  const soronaProvider: SoronaOnlineLookupProvider = {
+    lookup: async () => ({ status: 'not_found' }),
+    lookupAll: async () => [
+      { source: 'binimum', status: 'hit', sourceKey: 'binimum-synced', syncType: 'line', filledSourceKeys: ['binimum-synced'], lyrics: {
+        source: 'binimum',
+        provider: 'binimum',
+        format: 'lrc',
+        plainLyrics: 'Binimum line',
+        syncedLyrics: null,
+        syncedLines: [{ timestampMs: 1000, text: 'Binimum line' }]
+      } },
+      { source: 'unison', status: 'not_found' }
+    ]
+  }
+  const service = createService({
+    xlrcdbProvider: createProvider([{ status: 'not_found' }]),
+    lrclibProvider: createProvider([{ status: 'hit', lyrics: makePayload('lrclib', 'LRCLIB lyrics') }]),
+    soronaProvider
+  })
+
+  service.setSourcePriority(['lrclib', 'binimum', 'unison', 'xlrcdb'])
+  const candidates = await service.discoverSources(makeQuery())
+
+  assert.deepEqual(candidates.map((candidate) => candidate.source), ['lrclib', 'binimum'])
+})
+
+test('LyricsService integrates real LyricsSourcePool for 16-source reports and unlimited track offsets', async () => {
+  let savedOffset = 0
+  const api: LyricsServiceLibraryApi = {
+    getLyricsTrackOverride: () => null,
+    upsertLyricsTrackManual: async () => 0,
+    clearLyricsTrackManual: async () => 0,
+    setLyricsTrackSyncOffset: async (_paths, offsetMs) => {
+      savedOffset = offsetMs
+      return 1
+    },
+    getLyricsCache: () => null,
+    upsertLyricsCache: async () => {}
+  }
+
+  const fakePool = createDefaultLyricsSourcePool({
+    appVersion: '0.8.0-beta',
+    lrclib: {
+      lookup: async () => ({
+        status: 'hit',
+        lyrics: {
+          source: 'lrclib',
+          provider: 'lrclib',
+          format: 'lrc',
+          plainLyrics: 'Line one\nLine two',
+          syncedLyrics: '[00:01.00] Line one\n[00:05.00] Line two',
+          syncedLines: [
+            { timestampMs: 1_000, text: 'Line one' },
+            { timestampMs: 5_000, text: 'Line two' }
+          ]
+        }
+      })
+    },
+    fetch: async (input) => {
+      const url = String(input)
+      if (url.includes('boidu')) {
+        return new Response(JSON.stringify({
+          ttml: '<tt xmlns="http://www.w3.org/ns/ttml" xmlns:itunes="http://music.apple.com/lyric-ttml-internal" itunes:timing="Word"><body><div><p begin="00:01.000" end="00:04.000"><span begin="00:01.000" end="00:02.000">Line</span> <span begin="00:02.100" end="00:03.500">one</span></p></div></body></tt>'
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      return new Response('', { status: 404 })
+    }
+  })
+
+  const service = new LyricsService({
+    enabled: true,
+    appVersion: '0.8.0-beta',
+    libraryApi: api,
+    sidecarLookup: async () => null,
+    embeddedResolver: async () => null,
+    sourcePool: fakePool
+  })
+
+  const reports = await service.discoverSourceReports(makeQuery())
+  assert.equal(reports.length, 16)
+  assert.equal(reports.find((r) => r.source === 'bLyrics-richsynced')?.availability, 'available')
+  assert.equal(reports.find((r) => r.source === 'lrclib-synced')?.availability, 'available')
+  assert.equal(reports.find((r) => r.source === 'binimum-richsynced')?.availability, 'not_available')
+  assert.equal(reports.find((r) => r.source === 'unison-richsynced')?.availability, 'unsupported')
+
+  const candidates = await service.discoverSources(makeQuery())
+  assert.ok(candidates.some((c) => c.source === 'bLyrics-richsynced'))
+  assert.ok(candidates.some((c) => c.source === 'lrclib-synced'))
+  assert.equal(candidates.some((c) => c.source === 'unison-richsynced'), false)
+
+  const largeOffsetResult = await service.setTrackOffset(['/music/track.flac'], 7_200_500)
+  assert.equal(largeOffsetResult.offsetMs, 7_200_500)
+  assert.equal(savedOffset, 7_200_500)
+  const negativeLargeOffset = await service.setTrackOffset(['/music/track.flac'], -10_800_000)
+  assert.equal(negativeLargeOffset.offsetMs, -10_800_000)
 })

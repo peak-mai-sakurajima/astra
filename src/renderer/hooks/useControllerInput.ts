@@ -193,6 +193,7 @@ export function useControllerInput(): ControllerInputState {
     }
 
     let animationFrame = 0
+    let idleCheckTimer: number | null = null
 
     const emitRepeat = (
       key: string,
@@ -213,16 +214,36 @@ export function useControllerInput(): ControllerInputState {
       if (resolution.emit) emit()
     }
 
-    const poll = (now: number): void => {
-      const frames = getStandardControllerFrames()
-      const nextFrames = new Map(frames.map((frame) => [frame.index, frame]))
+    const schedulePoll = (): void => {
+      if (animationFrame !== 0) return
+      animationFrame = window.requestAnimationFrame(poll)
+    }
 
+    const stopPoll = (): void => {
+      if (animationFrame !== 0) {
+        window.cancelAnimationFrame(animationFrame)
+        animationFrame = 0
+      }
+    }
+
+    const poll = (now: number): void => {
+      animationFrame = 0
       if (!document.hasFocus() || document.visibilityState === 'hidden') {
-        previousFramesRef.current = nextFrames
+        previousFramesRef.current.clear()
         repeatStatesRef.current.clear()
-        animationFrame = window.requestAnimationFrame(poll)
         return
       }
+
+      const frames = getStandardControllerFrames()
+      if (frames.length === 0) {
+        previousFramesRef.current.clear()
+        repeatStatesRef.current.clear()
+        if (activeRef.current) setControllerMode(false)
+        activeControllerIndexRef.current = null
+        return
+      }
+
+      const nextFrames = new Map(frames.map((frame) => [frame.index, frame]))
 
       const frame = selectActiveControllerFrame(
         frames,
@@ -401,7 +422,14 @@ export function useControllerInput(): ControllerInputState {
       }
 
       previousFramesRef.current = nextFrames
-      animationFrame = window.requestAnimationFrame(poll)
+      schedulePoll()
+    }
+
+    const wakeIfControllerPresent = (): void => {
+      if (animationFrame !== 0 || !document.hasFocus() || document.visibilityState === 'hidden') return
+      if (getStandardControllerFrames().length > 0) {
+        schedulePoll()
+      }
     }
 
     const exitControllerMode = (): void => {
@@ -409,25 +437,41 @@ export function useControllerInput(): ControllerInputState {
     }
     const handleFocusIn = (): void => {
       if (activeRef.current) updateContextState()
+      wakeIfControllerPresent()
+    }
+    const handleGamepadConnected = (): void => {
+      wakeIfControllerPresent()
     }
     const handleGamepadDisconnected = (event: GamepadEvent): void => {
       previousFramesRef.current.delete(event.gamepad.index)
       if (activeControllerIndexRef.current === event.gamepad.index) {
         activeControllerIndexRef.current = null
       }
+      if (getStandardControllerFrames().length === 0) {
+        stopPoll()
+        if (activeRef.current) setControllerMode(false)
+      }
     }
 
     document.addEventListener('keydown', exitControllerMode, true)
     document.addEventListener('pointerdown', exitControllerMode, true)
     document.addEventListener('focusin', handleFocusIn, true)
+    document.addEventListener('visibilitychange', wakeIfControllerPresent)
+    window.addEventListener('focus', wakeIfControllerPresent)
+    window.addEventListener('gamepadconnected', handleGamepadConnected)
     window.addEventListener('gamepaddisconnected', handleGamepadDisconnected)
-    animationFrame = window.requestAnimationFrame(poll)
+    wakeIfControllerPresent()
+    idleCheckTimer = window.setInterval(wakeIfControllerPresent, 1500)
 
     return () => {
-      window.cancelAnimationFrame(animationFrame)
+      stopPoll()
+      if (idleCheckTimer !== null) window.clearInterval(idleCheckTimer)
       document.removeEventListener('keydown', exitControllerMode, true)
       document.removeEventListener('pointerdown', exitControllerMode, true)
       document.removeEventListener('focusin', handleFocusIn, true)
+      document.removeEventListener('visibilitychange', wakeIfControllerPresent)
+      window.removeEventListener('focus', wakeIfControllerPresent)
+      window.removeEventListener('gamepadconnected', handleGamepadConnected)
       window.removeEventListener('gamepaddisconnected', handleGamepadDisconnected)
       delete document.documentElement.dataset.inputModality
     }

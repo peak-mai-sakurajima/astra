@@ -2,14 +2,19 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   advanceRecentPlayAccumulation,
+  createFallbackQueueTrackSnapshot,
   createQueueEntriesFromPaths,
   createQueueEntryFromTrack,
+  getCachedAppleMusicMetadata,
+  getCachedYouTubeMusicMetadata,
   GAPLESS_PREBUFFER_LEAD_SECONDS,
   getGaplessPrebufferDelayMs,
   getRecentPlayThresholdSecondsForDuration,
   mergeAssociatedTrackMetadata,
   RECENT_PLAY_MIN_SECONDS,
   resolvePositiveDuration,
+  setCachedAppleMusicMetadata,
+  setCachedYouTubeMusicMetadata,
   shouldApplyDurationChange,
   usePlayerStore,
   type QueueItem,
@@ -7662,5 +7667,324 @@ test('listening sessions keep source snapshots across pause and split same-file 
     if (originalPerformance) Object.defineProperty(globalThis, 'performance', originalPerformance)
     if (originalWindow) Object.defineProperty(globalThis, 'window', originalWindow)
     resetStores()
+  }
+})
+
+test('Apple Music tracks resolve clean fallback snapshots and hydrate cached metadata', () => {
+  // 1. Uncached Apple Music song path
+  const fallback = createFallbackQueueTrackSnapshot('apple_music://365763292')
+  assert.equal(fallback.title, 'Apple Music Track', 'Must not display numeric ID as song title')
+  assert.equal(fallback.artist, 'Apple Music', 'Must not display Unknown Artist')
+  assert.equal(fallback.format, 'alac', 'Must use alac format instead of aac')
+  assert.equal(fallback.sourceType, 'apple_music')
+
+  // 2. Set cached metadata and re-query
+  setCachedAppleMusicMetadata('apple_music://365763292', {
+    title: 'Starboy',
+    artist: 'The Weeknd',
+    album: 'Starboy',
+    duration: 230,
+    format: 'alac',
+    bitDepth: 24,
+    sampleRate: 48000,
+    channels: 2
+  })
+
+  const cached = getCachedAppleMusicMetadata('apple_music://365763292')
+  assert.ok(cached)
+  assert.equal(cached.title, 'Starboy')
+  assert.equal(cached.artist, 'The Weeknd')
+  assert.equal(cached.format, 'alac')
+
+  const hydratedSnapshot = createFallbackQueueTrackSnapshot('apple_music://365763292')
+  assert.equal(hydratedSnapshot.title, 'Starboy')
+  assert.equal(hydratedSnapshot.artist, 'The Weeknd')
+  assert.equal(hydratedSnapshot.album, 'Starboy')
+  assert.equal(hydratedSnapshot.format, 'alac')
+})
+
+test('setAudioQualityTier hot-swaps seamlessly between all 6 tiers', async () => {
+  const testTrack: Track = {
+    id: 'apple_music://1544494493',
+    path: 'apple_music://1544494493',
+    title: 'Save Your Tears',
+    artist: 'The Weeknd',
+    album: 'After Hours',
+    duration: 215,
+    format: 'alac',
+    bitDepth: 24,
+    sampleRate: 48000,
+    channels: 2,
+    sourceType: 'apple_music'
+  }
+
+  usePlayerStore.setState({
+    currentTrack: testTrack,
+    currentTime: 45,
+    playbackState: 'playing'
+  })
+
+  // 1. Hi-Res Lossless (ALAC up to 24-bit / 192kHz)
+  await usePlayerStore.getState().setAudioQualityTier('hires')
+  let state = usePlayerStore.getState()
+  let audioSettings = useAudioSettingsStore.getState()
+  assert.equal(state.selectedAudioQualityTier, 'hires')
+  assert.equal(state.currentTrack?.format, 'alac')
+  assert.equal(state.currentTrack?.bitDepth, 24)
+  assert.equal(state.currentTrack?.sampleRate, 192000)
+  assert.equal(state.currentTime, 45)
+  assert.equal(state.playbackState, 'playing')
+  assert.equal(audioSettings.spatialMode, 'off')
+
+  // 2. Dolby Atmos (12-channel EC-3 7.1.4 discrete spatial audio)
+  await usePlayerStore.getState().setAudioQualityTier('atmos')
+  state = usePlayerStore.getState()
+  audioSettings = useAudioSettingsStore.getState()
+  assert.equal(state.selectedAudioQualityTier, 'atmos')
+  assert.equal(state.currentTrack?.format, 'ec-3')
+  assert.equal(state.currentTrack?.channels, 12)
+  assert.equal(state.currentTrack?.isAtmosJoc, true)
+  assert.equal(state.currentTime, 45)
+  assert.equal(state.playbackState, 'playing')
+  assert.equal(audioSettings.spatialMode, 'binaural')
+  assert.equal(audioSettings.spatialLayoutPresetId, '7.1.4')
+
+  // 3. Hi-Res Lossless + Dolby Atmos (Hi-Res decoded + 7.1.4 virtual room / SOFA HRTF)
+  await usePlayerStore.getState().setAudioQualityTier('hires-atmos')
+  state = usePlayerStore.getState()
+  audioSettings = useAudioSettingsStore.getState()
+  assert.equal(state.selectedAudioQualityTier, 'hires-atmos')
+  assert.equal(state.currentTrack?.format, 'alac')
+  assert.equal(state.currentTrack?.sampleRate, 192000)
+  assert.equal(state.currentTrack?.channels, 12)
+  assert.equal(state.currentTrack?.isAtmosJoc, true)
+  assert.equal(state.currentTime, 45)
+  assert.equal(state.playbackState, 'playing')
+  assert.equal(audioSettings.spatialMode, 'binaural')
+  assert.equal(audioSettings.spatialLayoutPresetId, '7.1.4')
+
+  // 4. Lossless + Dolby Atmos (Lossless ALAC spatialized via 7.1.4 virtual room)
+  await usePlayerStore.getState().setAudioQualityTier('lossless-atmos')
+  state = usePlayerStore.getState()
+  audioSettings = useAudioSettingsStore.getState()
+  assert.equal(state.selectedAudioQualityTier, 'lossless-atmos')
+  assert.equal(state.currentTrack?.format, 'alac')
+  assert.equal(state.currentTrack?.sampleRate, 48000)
+  assert.equal(state.currentTrack?.channels, 12)
+  assert.equal(state.currentTrack?.isAtmosJoc, true)
+  assert.equal(state.currentTime, 45)
+  assert.equal(state.playbackState, 'playing')
+  assert.equal(audioSettings.spatialMode, 'binaural')
+  assert.equal(audioSettings.spatialLayoutPresetId, '7.1.4')
+
+  // 5. Lossless (ALAC 16-bit/44.1kHz or 24-bit/48kHz stereo)
+  await usePlayerStore.getState().setAudioQualityTier('lossless')
+  state = usePlayerStore.getState()
+  audioSettings = useAudioSettingsStore.getState()
+  assert.equal(state.selectedAudioQualityTier, 'lossless')
+  assert.equal(state.currentTrack?.format, 'alac')
+  assert.equal(state.currentTrack?.sampleRate, 48000)
+  assert.equal(state.currentTrack?.channels, 2)
+  assert.equal(state.currentTrack?.isAtmosJoc, false)
+  assert.equal(state.currentTime, 45)
+  assert.equal(state.playbackState, 'playing')
+  assert.equal(audioSettings.spatialMode, 'off')
+
+  // 6. Normal / High (AAC 256kbps or Opus 256kbps)
+  await usePlayerStore.getState().setAudioQualityTier('normal')
+  state = usePlayerStore.getState()
+  audioSettings = useAudioSettingsStore.getState()
+  assert.equal(state.selectedAudioQualityTier, 'normal')
+  assert.equal(state.currentTrack?.format, 'aac')
+  assert.equal(state.currentTrack?.sampleRate, 44100)
+  assert.equal(state.currentTrack?.channels, 2)
+  assert.equal(state.currentTrack?.isAtmosJoc, false)
+  assert.equal(state.currentTime, 45)
+  assert.equal(state.playbackState, 'playing')
+  assert.equal(audioSettings.spatialMode, 'off')
+
+  // Non-Apple Music track toggling Atmos on and off
+  const localTrack: Track = {
+    id: '/music/track1.flac',
+    path: '/music/track1.flac',
+    title: 'Local FLAC',
+    artist: 'Artist',
+    album: 'Album',
+    duration: 180,
+    format: 'flac',
+    channels: 2,
+    sampleRate: 44100
+  }
+  usePlayerStore.setState({ currentTrack: localTrack })
+  await usePlayerStore.getState().setAudioQualityTier('atmos')
+  state = usePlayerStore.getState()
+  assert.equal(state.currentTrack?.channels, 12)
+  assert.equal(state.currentTrack?.isAtmosJoc, true)
+
+  await usePlayerStore.getState().setAudioQualityTier('lossless')
+  state = usePlayerStore.getState()
+  assert.equal(state.currentTrack?.channels, 2)
+  assert.equal(state.currentTrack?.isAtmosJoc, false)
+})
+
+test('startPlaybackContext hydrations resolve Apple Music queue entries', async () => {
+  const amTrack1: Track = {
+    id: 'apple_music://365763292',
+    path: 'apple_music://365763292',
+    title: '365763292',
+    artist: 'Unknown Artist',
+    album: '',
+    duration: 0,
+    format: 'aac',
+    sourceType: 'apple_music'
+  }
+  const amTrack2: Track = {
+    id: 'apple_music://987654321',
+    path: 'apple_music://987654321',
+    title: 'Apple Music Track',
+    artist: 'Apple Music',
+    album: '',
+    duration: 0,
+    format: 'alac',
+    sourceType: 'apple_music'
+  }
+
+  const originalElectronAPI = (globalThis as any).window?.electronAPI
+  if (!(globalThis as any).window) (globalThis as any).window = {}
+  ;(globalThis as any).window.electronAPI = {
+    ...originalElectronAPI,
+    lookupAppleMusicSong: async (id: string) => {
+      if (id === '365763292') {
+        return {
+          songId: '365763292',
+          title: 'Starboy',
+          artist: 'The Weeknd',
+          album: 'Starboy',
+          duration: 230,
+          format: 'alac',
+          qualityBadge: 'Lossless'
+        }
+      }
+      return {
+        songId: id,
+        title: 'Resolved Title',
+        artist: 'Resolved Artist',
+        album: 'Resolved Album',
+        duration: 180,
+        format: 'alac',
+        qualityBadge: 'Lossless'
+      }
+    }
+  }
+
+  try {
+    await usePlayerStore.getState().startPlaybackContext([amTrack1, amTrack2], 0)
+    await new Promise((r) => setTimeout(r, 20))
+    const queue = usePlayerStore.getState().queueItems
+    assert.equal(queue.length, 2)
+    assert.equal(queue[0].entry.snapshot.title, 'Starboy')
+    assert.equal(queue[0].entry.snapshot.artist, 'The Weeknd')
+    assert.equal(queue[1].entry.snapshot.title, 'Resolved Title')
+    assert.equal(queue[1].entry.snapshot.artist, 'Resolved Artist')
+  } finally {
+    if (originalElectronAPI) {
+      ;(globalThis as any).window.electronAPI = originalElectronAPI
+    }
+  }
+})
+
+test('YouTube Music tracks resolve clean fallback snapshots and hydrate cached metadata', () => {
+  const trackPath = 'youtube_music://abcdefghijk'
+  const fallback = createFallbackQueueTrackSnapshot(trackPath)
+  assert.equal(fallback.title, 'YouTube Music Track', 'Must not display the video ID as song title')
+  assert.equal(fallback.artist, 'YouTube Music', 'Must not display Unknown Artist')
+  assert.equal(fallback.format, 'opus')
+  assert.equal(fallback.sourceType, 'youtube_music')
+
+  setCachedYouTubeMusicMetadata(trackPath, {
+    title: 'all in all',
+    artist: 'ded reception',
+    album: '',
+    duration: 183,
+    thumbnailUrl: 'https://i.ytimg.com/vi/abcdefghijk/hq720.jpg',
+    qualityBadge: 'Opus 256kbps'
+  })
+
+  const cached = getCachedYouTubeMusicMetadata(trackPath)
+  assert.ok(cached)
+  assert.equal(cached.title, 'all in all')
+  assert.equal(cached.artist, 'ded reception')
+
+  const hydratedSnapshot = createFallbackQueueTrackSnapshot(trackPath)
+  assert.equal(hydratedSnapshot.title, 'all in all')
+  assert.equal(hydratedSnapshot.artist, 'ded reception')
+  assert.equal(hydratedSnapshot.format, 'opus')
+})
+
+test('startPlaybackContext hydrations resolve YouTube Music queue entries', async () => {
+  const ytmTrack1: Track = {
+    id: 'youtube_music://lmnopqrstuv',
+    path: 'youtube_music://lmnopqrstuv',
+    title: 'lmnopqrstuv',
+    artist: 'Unknown Artist',
+    album: '',
+    duration: 0,
+    format: 'opus',
+    sourceType: 'youtube_music'
+  }
+  const ytmTrack2: Track = {
+    id: 'youtube_music://wxyzabcdefg',
+    path: 'youtube_music://wxyzabcdefg',
+    title: 'YouTube Music Track',
+    artist: 'YouTube Music',
+    album: '',
+    duration: 0,
+    format: 'opus',
+    sourceType: 'youtube_music'
+  }
+
+  const originalElectronAPI = (globalThis as any).window?.electronAPI
+  if (!(globalThis as any).window) (globalThis as any).window = {}
+  ;(globalThis as any).window.electronAPI = {
+    ...originalElectronAPI,
+    lookupYouTubeMusicSong: async (videoId: string) => {
+      if (videoId === 'lmnopqrstuv') {
+        return {
+          videoId,
+          title: 'Resolved YouTube Track',
+          artist: 'Resolved YouTube Artist',
+          album: 'Resolved YouTube Album',
+          duration: 201,
+          thumbnailUrl: 'https://i.ytimg.com/vi/lmnopqrstuv/hq720.jpg',
+          source: 'youtube_music',
+          qualityBadge: 'Opus 256kbps'
+        }
+      }
+      return {
+        videoId,
+        title: 'Second YouTube Track',
+        artist: 'Second YouTube Artist',
+        album: '',
+        duration: 180,
+        thumbnailUrl: 'https://i.ytimg.com/vi/wxyzabcdefg/hq720.jpg',
+        source: 'youtube_music',
+        qualityBadge: 'Opus 256kbps'
+      }
+    }
+  }
+
+  try {
+    await usePlayerStore.getState().startPlaybackContext([ytmTrack1, ytmTrack2], 0)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    const queue = usePlayerStore.getState().queueItems
+    assert.equal(queue.length, 2)
+    assert.equal(queue[0].entry.snapshot.title, 'Resolved YouTube Track')
+    assert.equal(queue[0].entry.snapshot.artist, 'Resolved YouTube Artist')
+    assert.equal(queue[1].entry.snapshot.title, 'Second YouTube Track')
+    assert.equal(queue[1].entry.snapshot.artist, 'Second YouTube Artist')
+  } finally {
+    if (originalElectronAPI) {
+      ;(globalThis as any).window.electronAPI = originalElectronAPI
+    }
   }
 })

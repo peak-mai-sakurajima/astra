@@ -394,6 +394,10 @@ export default function WaveformSeekBar({
         ))
       }
 
+      const playedBars: Array<{ x: number; y: number; w: number; h: number; r: number }> = []
+      const loadedBars: Array<{ x: number; y: number; w: number; h: number; r: number }> = []
+      const unloadedBars: Array<{ x: number; y: number; w: number; h: number; r: number }> = []
+
       for (let i = 0; i < barCount; i++) {
         const x = i * totalBarSpace + gap / 2
         const peakValue = displayData[i]
@@ -438,23 +442,34 @@ export default function WaveformSeekBar({
         }
         if (barHalfHeight <= 0.01) continue
         const barCenterX = x + barWidth / 2
-
-        if (barCenterX <= playedX && barCenterX <= analyzedX) {
-          ctx.fillStyle = playedColor
-        } else if (barCenterX <= analyzedX) {
-          ctx.fillStyle = loadedColor
-        } else {
-          ctx.fillStyle = unloadedColor
-        }
-
         const barTop = centerY - barHalfHeight
         const barHeight = barHalfHeight * 2
         const animatedRadius = Math.min(radius, barHalfHeight)
+        const rect = { x, y: barTop, w: barWidth, h: barHeight, r: animatedRadius }
 
+        if (barCenterX <= playedX && barCenterX <= analyzedX) {
+          playedBars.push(rect)
+        } else if (barCenterX <= analyzedX) {
+          loadedBars.push(rect)
+        } else {
+          unloadedBars.push(rect)
+        }
+      }
+
+      const fillBatch = (color: string, bars: typeof playedBars): void => {
+        if (bars.length === 0) return
+        ctx.fillStyle = color
         ctx.beginPath()
-        ctx.roundRect(x, barTop, barWidth, barHeight, animatedRadius)
+        for (let i = 0; i < bars.length; i++) {
+          const b = bars[i]
+          ctx.roundRect(b.x, b.y, b.w, b.h, b.r)
+        }
         ctx.fill()
       }
+
+      fillBatch(playedColor, playedBars)
+      fillBatch(loadedColor, loadedBars)
+      fillBatch(unloadedColor, unloadedBars)
     }
 
     // Playhead line — always visible during playback

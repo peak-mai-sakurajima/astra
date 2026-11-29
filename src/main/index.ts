@@ -106,6 +106,8 @@ import {
 } from './services/parallaxSecurity'
 import { LastFmService, sanitizePendingScrobbles } from './services/lastFm'
 import { LyricsService } from './services/lyrics'
+import { resolveLyricsQueryDuration } from './services/lyricsQueryDuration'
+import { LyricsTranslationService } from './services/lyricsTranslation'
 import { MemoryDiagnosticsService } from './services/memoryDiagnostics'
 import { LibraryDiagnosticsService } from './services/libraryDiagnostics'
 import { collectAppMemoryFootprint } from './services/appMemoryFootprint'
@@ -255,9 +257,13 @@ import {
   type LastFmServiceConfig
 } from '../types/lastFm'
 import {
+  DEFAULT_LYRICS_SOURCE_PRIORITY,
   LRCLIB_OFFICIAL_BASE_URL,
+  normalizeLyricsSourcePriority,
   parseLrclibBaseUrl,
+  type LyricsEnrichRequest,
   type LyricsFormat,
+  type LyricsSourceId,
   type LyricsTrackQuery
 } from '../types/lyrics'
 import type {
@@ -332,6 +338,18 @@ import {
   type TrayRendererState,
 } from '../types/desktopIntegration'
 import { resolveLocalProgressiveBackpressureAction } from './progressiveStreamBackpressure'
+import {
+  defaultAppleMusicSession,
+  defaultAppleMusicStream,
+  transformFairPlayInitSegment,
+  APPLE_MUSIC_WEB_UA
+} from './services/appleMusic'
+import {
+  defaultYouTubeMusicService,
+  extractCleanVideoId,
+  YTM_CHROME_UA
+} from './services/youtubeMusic'
+import { fetchNetworkAudioResponse, isHttpUrl } from './services/networkAudioStream'
 
 // Check if running in development
 const isDev = process.env.NODE_ENV === 'development'
@@ -613,7 +631,7 @@ const PARALLAX_SINK_CONNECTION_META_KEY = 'parallax_sink_connection_v1'
 const PARALLAX_SINK_ENABLED_META_KEY = 'parallax_sink_enabled_v1'
 // §20.19(c). One role-neutral UUID per Astra install, generated at first launch in any role.
 // Advertised over mDNS when sink-enabled; sent in pair-request when acting as host. Auth still
-// uses host-issued `sinkId` — this is discovery memory only ("seen before / renamed / already
+// uses host-issued `sinkId` - this is discovery memory only ("seen before / renamed / already
 // paired"). Never a secret.
 const PARALLAX_ENDPOINT_UUID_META_KEY = 'parallax_endpoint_uuid_v1'
 const PARALLAX_TLS_IDENTITY_META_KEY = 'parallax_tls_identity_v2'
@@ -628,6 +646,7 @@ const LASTFM_ACTIVE_PROFILE_ID_META_KEY = 'lastfm_active_profile_id_v1'
 const LASTFM_PROFILES_META_KEY = 'lastfm_profiles_v1'
 const LYRICS_ONLINE_ENABLED_META_KEY = 'lyrics_online_enabled_v1'
 const LYRICS_LRCLIB_BASE_URL_META_KEY = 'lyrics_lrclib_base_url_v1'
+const LYRICS_SOURCE_PRIORITY_META_KEY = 'lyrics_source_priority_v1'
 const TRACKLIST_THUMB_MAX_EDGE_PX = 96
 const CARD_ARTWORK_MAX_EDGE_PX = 320
 const TRACKLIST_THUMB_JPEG_QUALITY = 78
@@ -758,10 +777,10 @@ let parallaxPairedSinks: PersistedParallaxPairedSink[] = []
 // §20 / §14.1.5. Sink-role enablement, gates mDNS advertisement, the sink HTTP listener, and
 // auto-reconnect. Off by default for new installs; migrated to true on first read when a
 // persisted sink connection from §14.1.2 already exists (so existing paired sinks survive the
-// §20 cutover transparently — §20.19(d)).
+// §20 cutover transparently - §20.19(d)).
 let parallaxSinkEnabled = false
 // §20.19(c). Role-neutral identity UUID per Astra install. Generated lazily at first read.
-// Discovery memory only (never a secret) — auth identity is still the host-issued `sinkId`.
+// Discovery memory only (never a secret) - auth identity is still the host-issued `sinkId`.
 let parallaxEndpointUuid = ''
 let phoneRemoteTlsIdentity: PhoneRemoteTlsIdentity | null = null
 let parallaxTlsIdentity: ParallaxTlsIdentity | null = null
@@ -771,7 +790,7 @@ let parallaxSecurityMigrationRequired = false
 // sinkEnabled toggle for advertise and renderer-driven browse on/off for the wizard.
 const parallaxDiscoveryService = new ParallaxDiscoveryService()
 const phoneRemoteDiscoveryService = new PhoneRemoteDiscoveryService()
-// §20 Commit 3. Sink HTTP listener — only the pre-pair endpoints (sink-identity, pair-request,
+// §20 Commit 3. Sink HTTP listener - only the pre-pair endpoints (sink-identity, pair-request,
 // pair-confirm). Started/stopped in lockstep with `parallaxSinkEnabled`. PIN state lives on the
 // listener itself; this top-level mirror just feeds the renderer via status push.
 let parallaxIncomingPairRequest: import('../types/parallax').ParallaxIncomingPairRequest | null = null
@@ -1324,7 +1343,7 @@ const parallaxService = new ParallaxService({
   onDiagnostic: (diagnostic) => {
     console.warn(`Parallax join validation failed: ${JSON.stringify(diagnostic)}`)
   },
-  // Phase-3 sink transport lane — play/pause/skip from a Parallax node's web page / touch
+  // Phase-3 sink transport lane - play/pause/skip from a Parallax node's web page / touch
   // screen / TV remote rides the same dispatch as the mini player and phone remote.
   dispatchCommand: sendMiniPlayerCommand,
   onPairedSinksChange: (sinks) => {
@@ -1377,25 +1396,25 @@ const parallaxService = new ParallaxService({
         console.warn('Failed to clear Parallax sink connection after auth-revoked:', error)
       })
   },
-  // Pillar 3 — host relocation. The in-session reconnect path calls this once the persisted host
+  // Pillar 3 - host relocation. The in-session reconnect path calls this once the persisted host
   // address has failed repeatedly. Resolve the host's current address via mDNS (by its remembered
   // endpoint UUID), persist the new baseUrl, and hand it back so the service retargets there.
   onSinkRelocate: () => relocateParallaxHost(),
   // §14.1.2 follow-up (Codex round 1, finding 3). Service reads on every getStatus() so the
   // status payload mirrors the live app-meta state without the service holding its own copy.
-  // Token is intentionally never returned — only the boolean and host name reach the renderer.
+  // Token is intentionally never returned - only the boolean and host name reach the renderer.
   getSinkConnectionInfo: () => ({
     hasPersistedConnection: parallaxSinkConnection !== null,
     persistedHostName: parallaxSinkConnection?.hostName ?? parallaxSinkConnection?.baseUrl ?? null
   }),
-  // §14.1.4 / §19.18(e) — same resolver used by playbackHttpCore + phoneRemote.
+  // §14.1.4 / §19.18(e) - same resolver used by playbackHttpCore + phoneRemote.
   resolveArtworkDataUrl: async (artworkHash) => getArtworkThumbnailDataUrlByHash(artworkHash, {
     maxEdgePx: CARD_ARTWORK_MAX_EDGE_PX
   }),
   // §20 Commit 1. Read each status call so the service stays ignorant of meta-key storage.
   getSinkEnabled: () => parallaxSinkEnabled,
   getEndpointUuid: () => parallaxEndpointUuid,
-  // §20 Commit 3. Sink's PIN card shows "<this> wants to pair" — fall back to the OS hostname
+  // §20 Commit 3. Sink's PIN card shows "<this> wants to pair" - fall back to the OS hostname
   // (same source the §14.1.4 identity card uses) when no better label exists.
   getHostDisplayName: () => hostname() || 'Astra Host',
   // §20 Commit 3 sink side. Reads the listener's live pending-pair so it lands in
@@ -1438,6 +1457,8 @@ const lastFmService = new LastFmService({
     })
   }
 })
+
+const lyricsTranslationService = new LyricsTranslationService()
 
 const lyricsService = new LyricsService({
   enabled: lyricsOnlineEnabled,
@@ -2295,7 +2316,7 @@ function sanitizePhoneRemotePairedDevices(rawDevices: unknown): PersistedPhoneRe
 }
 
 // §14.1.1. Per-trim sanitizer with the same ±500 ms clamp the service applies on the live path
-// (defense in depth — a hand-edited meta file shouldn't be able to push a 30s offset). Drops
+// (defense in depth - a hand-edited meta file shouldn't be able to push a 30s offset). Drops
 // entries with non-string device id or non-finite advanceMs; unknown `source` collapses to
 // 'manual' so a future calibration source string doesn't kill the row.
 function sanitizeParallaxSinkTrim(candidate: unknown): import('../types/parallax').ParallaxSinkTrim | null {
@@ -2405,7 +2426,7 @@ async function persistParallaxHostConfig(config: ParallaxHostConfig): Promise<vo
 }
 
 // §20.19(d). Load `parallaxSinkEnabled`. Decision logic lives in
-// `decideParallaxSinkEnabledFromMeta` (pure, in `types/parallax.ts` — tested without sqlite);
+// `decideParallaxSinkEnabledFromMeta` (pure, in `types/parallax.ts` - tested without sqlite);
 // this wrapper just does the IO: read meta, ask the helper, persist on first-read migration.
 //
 // Codex round 1 finding (low): pass the already-sanitized `parallaxSinkConnection` so corrupt
@@ -2602,7 +2623,7 @@ async function clearParallaxSecurityMigrationNotice(): Promise<void> {
   broadcastParallaxStatus()
 }
 
-// §20.19(c). Lazy load — generate and persist on first read. Validated as a v4-ish UUID; if a
+// §20.19(c). Lazy load - generate and persist on first read. Validated as a v4-ish UUID; if a
 // persisted value is malformed (manual edit, schema mismatch), regenerate.
 async function loadParallaxEndpointUuidFromMeta(): Promise<string> {
   const PARALLAX_ENDPOINT_UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -2632,7 +2653,7 @@ async function persistParallaxPairedSinks(sinks: PersistedParallaxPairedSink[]):
 // §14.1.2 / §16. Sink-side durable credential. In-memory cache mirrors the persisted value so
 // host-vs-sink precedence checks on boot (and any sync renderer reads) don't go through SQL on
 // the hot path. Always written via `persistParallaxSinkConnection` / cleared via
-// `clearParallaxSinkConnection` — never mutated directly.
+// `clearParallaxSinkConnection` - never mutated directly.
 let parallaxSinkConnection: PersistedParallaxSinkConnection | null = null
 
 function sanitizeParallaxSinkConnection(raw: unknown): PersistedParallaxSinkConnection | null {
@@ -2709,7 +2730,7 @@ async function clearParallaxSinkConnection(): Promise<void> {
 // §14.1.2 / §16.4 / §16.12(a). Boot-path auto-reconnect retry loop. The service's existing
 // `sinkReconnectTimer` ONLY covers in-session SSE/audio drops, not initial-connect failure
 // (verified at parallax.ts:728-733). So this owns the "sink boots while host is down, host
-// comes up later" case. Exponential backoff bounded at 60 s, indefinite retries — the sink
+// comes up later" case. Exponential backoff bounded at 60 s, indefinite retries - the sink
 // is supposed to be appliance-like and just reconnect when the host comes back. 401 is the
 // R-clear branch (§16.7 + §16.12(c)): the host explicitly revoked us, give up + clear creds.
 let parallaxAutoReconnectTimer: ReturnType<typeof setTimeout> | null = null
@@ -2737,7 +2758,7 @@ async function attemptParallaxAutoReconnect(
     cancelParallaxAutoReconnect()
     return
   }
-  // Use the latest persisted connection as the source of truth for the address — relocation
+  // Use the latest persisted connection as the source of truth for the address - relocation
   // (Pillar 3) updates it mid-loop, and we must not connect to / persist a stale baseUrl.
   const active = parallaxSinkConnection ?? connection
   try {
@@ -2749,13 +2770,13 @@ async function attemptParallaxAutoReconnect(
   } catch (error) {
     if (generation !== parallaxAutoReconnectGeneration) return
     if (error instanceof ParallaxAuthError && error.status === 401) {
-      // R-clear per §16.7 — host explicitly revoked us. Wipe the credential, stop retrying.
+      // R-clear per §16.7 - host explicitly revoked us. Wipe the credential, stop retrying.
       await clearParallaxSinkConnection()
       cancelParallaxAutoReconnect()
       return
     }
     parallaxAutoReconnectAttempt += 1
-    // Pillar 3 — after a few failures against the persisted address, the host may have moved (sink
+    // Pillar 3 - after a few failures against the persisted address, the host may have moved (sink
     // booted while the host was at a new IP). Try to relocate it via mDNS; on success the persisted
     // baseUrl is updated and the next attempt picks it up (and the attempt counter resets).
     if (parallaxAutoReconnectAttempt >= PARALLAX_BOOT_RELOCATE_AFTER_ATTEMPTS) {
@@ -2777,12 +2798,12 @@ function startParallaxAutoReconnect(connection: PersistedParallaxSinkConnection)
   void attemptParallaxAutoReconnect(connection, generation)
 }
 
-// Pillar 2 — OS power events. After the machine wakes, sockets that were live before sleep are
+// Pillar 2 - OS power events. After the machine wakes, sockets that were live before sleep are
 // almost always half-open (no FIN), so without an explicit kick both roles would sit wedged until a
 // timeout/backoff elapsed. On resume we force a clean re-handshake immediately. Honors host-vs-sink
 // precedence and the sink-role toggle exactly like `parallax:startAutoReconnect`.
 function handleParallaxPowerResume(): void {
-  // Re-publish the mDNS advert — the multicast socket may have gone stale across sleep, and a paired
+  // Re-publish the mDNS advert - the multicast socket may have gone stale across sleep, and a paired
   // sink relocating this host (Pillar 3) needs a fresh announcement to find it.
   refreshParallaxAdvertisement()
   if (parallaxHostConfig.enabled) {
@@ -2798,7 +2819,7 @@ function handleParallaxPowerResume(): void {
   startParallaxAutoReconnect(parallaxSinkConnection)
 }
 
-// Pillar 2 — proactive teardown on suspend so peers see a clean FIN and start reconnecting at once
+// Pillar 2 - proactive teardown on suspend so peers see a clean FIN and start reconnecting at once
 // rather than waiting out half-open detection. Best-effort: may not flush before the machine sleeps,
 // in which case the peer's own reconnect path still recovers it on resume.
 function handleParallaxPowerSuspend(): void {
@@ -2811,12 +2832,12 @@ function handleParallaxPowerSuspend(): void {
   }
 }
 
-// Pillar 3 — host relocation. Resolve a paired host's current address via mDNS by its remembered
+// Pillar 3 - host relocation. Resolve a paired host's current address via mDNS by its remembered
 // endpoint UUID and, if it has moved, persist + return the new baseUrl. Returns null when there's no
 // UUID to search by (pre-Pillar-3 pairing), the host can't be found, or it's still at the persisted
 // address. Shared by the in-session reconnect (onSinkRelocate callback) and the boot-path loop.
 const PARALLAX_HOST_RESOLVE_TIMEOUT_MS = 4_000
-// Boot-path counterpart to the service's PARALLAX_RELOCATE_AFTER_ATTEMPTS — relocate after this many
+// Boot-path counterpart to the service's PARALLAX_RELOCATE_AFTER_ATTEMPTS - relocate after this many
 // failed initial-connect attempts against the persisted address (~3 ≈ the first few backoff cycles).
 const PARALLAX_BOOT_RELOCATE_AFTER_ATTEMPTS = 3
 async function relocateParallaxHost(): Promise<string | null> {
@@ -2839,7 +2860,7 @@ async function relocateParallaxHost(): Promise<string | null> {
   try {
     await persistParallaxSinkConnection(updated)
   } catch (error) {
-    // Persist failure is non-fatal — still return the new URL so the live reconnect can use it; the
+    // Persist failure is non-fatal - still return the new URL so the live reconnect can use it; the
     // next successful connect will re-persist lastConnectedAt anyway.
     console.warn('Failed to persist relocated Parallax host address:', error)
   }
@@ -3049,7 +3070,7 @@ async function applyParallaxHostConfig(
   parallaxHostConfig = { ...config }
   await persistParallaxHostConfig(parallaxHostConfig)
   const status = await parallaxService.applyHostConfig(parallaxHostConfig)
-  // Pillar 3 — keep the mDNS advert in step with host enable/disable so a paired sink can relocate
+  // Pillar 3 - keep the mDNS advert in step with host enable/disable so a paired sink can relocate
   // this host by UUID. Precedence-aware: falls back to the sink advert (or none) when host is off.
   refreshParallaxAdvertisement()
   return status
@@ -3289,40 +3310,48 @@ async function applyLastFmConfig(config: LastFmServiceConfig): Promise<ReturnTyp
 interface PersistedLyricsConfig {
   enabled: boolean
   lrclibBaseUrl: string
+  sourcePriority: LyricsSourceId[]
 }
 
 async function persistLyricsConfig(config: PersistedLyricsConfig): Promise<void> {
   await library.setAppMeta(LYRICS_ONLINE_ENABLED_META_KEY, config.enabled ? '1' : '0')
   await library.setAppMeta(LYRICS_LRCLIB_BASE_URL_META_KEY, config.lrclibBaseUrl)
+  await library.setAppMeta(LYRICS_SOURCE_PRIORITY_META_KEY, config.sourcePriority.join(','))
 }
 
 async function loadLyricsConfigFromMeta(): Promise<PersistedLyricsConfig> {
   const enabled = parseMetaBoolean(library.getAppMeta(LYRICS_ONLINE_ENABLED_META_KEY), false)
   const lrclibBaseUrl = parseLrclibBaseUrl(library.getAppMeta(LYRICS_LRCLIB_BASE_URL_META_KEY))
     ?? LRCLIB_OFFICIAL_BASE_URL
-
+  const storedPriority = library.getAppMeta(LYRICS_SOURCE_PRIORITY_META_KEY)
+  const sourcePriority = normalizeLyricsSourcePriority(storedPriority ? storedPriority.split(',') : [])
   const normalizedStoredValue = enabled ? '1' : '0'
+  const normalizedPriorityValue = sourcePriority.join(',')
   if (
     library.getAppMeta(LYRICS_ONLINE_ENABLED_META_KEY) !== normalizedStoredValue
     || library.getAppMeta(LYRICS_LRCLIB_BASE_URL_META_KEY) !== lrclibBaseUrl
+    || storedPriority !== normalizedPriorityValue
   ) {
     try {
-      await persistLyricsConfig({ enabled, lrclibBaseUrl })
+      await persistLyricsConfig({ enabled, lrclibBaseUrl, sourcePriority })
     } catch (error) {
       console.warn('Failed to persist normalized lyrics integration setting:', error)
     }
   }
 
-  return { enabled, lrclibBaseUrl }
+  return { enabled, lrclibBaseUrl, sourcePriority }
 }
 
 async function applyLyricsConfig(config: PersistedLyricsConfig): Promise<ReturnType<typeof lyricsService.getStatus>> {
   const endpointChanged = config.lrclibBaseUrl !== lyricsLrclibBaseUrl
   lyricsOnlineEnabled = Boolean(config.enabled)
   lyricsLrclibBaseUrl = config.lrclibBaseUrl
+  const sourcePriority = normalizeLyricsSourcePriority(config.sourcePriority)
+  lyricsService.setSourcePriority(sourcePriority)
   await persistLyricsConfig({
     enabled: lyricsOnlineEnabled,
-    lrclibBaseUrl: lyricsLrclibBaseUrl
+    lrclibBaseUrl: lyricsLrclibBaseUrl,
+    sourcePriority
   })
   if (endpointChanged) {
     await library.clearLyricsCacheMisses()
@@ -3343,7 +3372,38 @@ function normalizeLyricsTrackQuery(rawQuery: unknown): LyricsTrackQuery | null {
     title: record.title,
     artist: record.artist,
     album: typeof record.album === 'string' ? record.album : undefined,
-    durationSeconds: typeof record.durationSeconds === 'number' ? record.durationSeconds : undefined
+    durationSeconds: typeof record.durationSeconds === 'number' ? record.durationSeconds : undefined,
+    videoId: typeof record.videoId === 'string' && record.videoId.trim() ? record.videoId.trim() : undefined
+  }
+}
+
+async function normalizeLyricsTrackQueryResolved(rawQuery: unknown): Promise<LyricsTrackQuery | null> {
+  const query = normalizeLyricsTrackQuery(rawQuery)
+  if (!query) return null
+  return resolveLyricsQueryDuration(query, defaultYouTubeMusicService)
+}
+
+function normalizeLyricsEnrichRequest(raw: unknown): LyricsEnrichRequest | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const record = raw as Record<string, unknown>
+  if (!Array.isArray(record.lines)) return null
+  const lines = record.lines
+    .filter((entry): entry is Record<string, unknown> => Boolean(entry) && typeof entry === 'object' && !Array.isArray(entry))
+    .map((entry) => ({
+      index: typeof entry.index === 'number' && Number.isInteger(entry.index) ? entry.index : -1,
+      text: typeof entry.text === 'string' ? entry.text : '',
+      hasTranslation: Boolean(entry.hasTranslation),
+      hasRomanization: Boolean(entry.hasRomanization)
+    }))
+    .filter((entry) => entry.index >= 0 && entry.text.trim().length > 0)
+  return {
+    lines,
+    targetLanguage: typeof record.targetLanguage === 'string' && record.targetLanguage.trim()
+      ? record.targetLanguage.trim()
+      : 'en',
+    needTranslation: Boolean(record.needTranslation),
+    needRomanization: Boolean(record.needRomanization),
+    videoId: typeof record.videoId === 'string' && record.videoId.trim() ? record.videoId.trim() : undefined
   }
 }
 
@@ -5482,17 +5542,17 @@ app.on('open-file', (event, filePath) => {
 
 queueAssociatedOpenFiles(parseAssociatedOpenPathsFromArgv(process.argv))
 
-// §14.1.4 — `--zone` CLI flag forces the renderer into Zone Display layout for this launch
+// §14.1.4 - `--zone` CLI flag forces the renderer into Zone Display layout for this launch
 // without mutating the persisted `openZoneDisplayOnLaunch` preference. Translated to an env var
 // here so the preload (which can't reach argv with contextIsolation) reads a single signal.
-// PARALLAX_LAUNCH_ZONE=1 set externally works too — same code path on the preload side.
+// PARALLAX_LAUNCH_ZONE=1 set externally works too - same code path on the preload side.
 if (process.argv.includes('--zone')) {
   process.env.PARALLAX_LAUNCH_ZONE = '1'
 }
 
 app.whenReady().then(async () => {
   // Grant audio-capture permission up front so Web Audio's AudioContext.outputLatency reports at
-  // 1ms precision instead of 8ms — Blink quantizes it coarsely until the document holds microphone
+  // 1ms precision instead of 8ms - Blink quantizes it coarsely until the document holds microphone
   // permission, and Parallax output-latency compensation depends on accurate readings. This app
   // only loads its own trusted bundled UI (and already uses getUserMedia for output calibration),
   // so this is not a meaningful expansion of what the renderer could already do.
@@ -5586,14 +5646,14 @@ app.whenReady().then(async () => {
   }
   parallaxPairedSinks = await loadParallaxPairedSinksFromMeta()
   parallaxSinkConnection = loadParallaxSinkConnectionFromMeta()
-  // §20 Commit 1. Sink-enabled migration MUST read after `parallaxSinkConnection` is loaded —
+  // §20 Commit 1. Sink-enabled migration MUST read after `parallaxSinkConnection` is loaded -
   // the migration condition checks "did this user have a persisted sink connection pre-§20."
   // Endpoint UUID is lazy-generated regardless of role and persisted on first launch.
   parallaxSinkEnabled = await loadParallaxSinkEnabledFromMeta()
   parallaxEndpointUuid = await loadParallaxEndpointUuidFromMeta()
   // §20 Commit 2 + 3. Kick the sink surface at boot if sink is already enabled from a previous
   // launch (either user-toggled or migrated per §20.19(d)). Safe to call before mainWindow
-  // exists — mDNS + listener don't need the renderer. `startParallaxSinkSurface` enforces the
+  // exists - mDNS + listener don't need the renderer. `startParallaxSinkSurface` enforces the
   // listener-before-advertise ordering per Codex round 1 finding (medium).
   if (parallaxSinkEnabled) {
     await startParallaxSinkSurface()
@@ -5604,18 +5664,18 @@ app.whenReady().then(async () => {
   await phoneRemoteService.applyConfig(phoneRemoteConfig)
   refreshPhoneRemoteDiscoveryAdvertisement()
   await parallaxService.applyHostConfig(parallaxHostConfig)
-  // Pillar 3 — publish the role-appropriate mDNS advert now that both host config and sink-enabled
+  // Pillar 3 - publish the role-appropriate mDNS advert now that both host config and sink-enabled
   // are loaded (the sink surface above may have advertised role=sink before host config was known;
   // this corrects to role=host when host mode is the active role).
   refreshParallaxAdvertisement()
-  // Pillar 2 — wire OS power events so parallax recovers instantly on sleep→wake instead of waiting
+  // Pillar 2 - wire OS power events so parallax recovers instantly on sleep→wake instead of waiting
   // out a timeout/backoff. Registered once at boot; the handlers themselves are role-aware and
   // no-op when parallax isn't active.
   powerMonitor.on('resume', handleParallaxPowerResume)
   powerMonitor.on('suspend', handleParallaxPowerSuspend)
   // §14.1.2 follow-up (Codex round 2, finding 1). Auto-reconnect used to kick off here, BEFORE
   // createWindow(). But `onSinkEvent` / `onSinkAudioChunk` only forward to mainWindow if it
-  // exists — a successful pre-window /join would drop the one-shot `stream-start` event and
+  // exists - a successful pre-window /join would drop the one-shot `stream-start` event and
   // early audio chunks on the floor. The renderer-side `parallaxStore.init()` now calls
   // `parallax:startAutoReconnect` after subscriptions + AudioEngine are ready; main just stages
   // the saved connection in memory here and waits.
@@ -5624,6 +5684,7 @@ app.whenReady().then(async () => {
   const lyricsConfig = await loadLyricsConfigFromMeta()
   lyricsOnlineEnabled = lyricsConfig.enabled
   lyricsLrclibBaseUrl = lyricsConfig.lrclibBaseUrl
+  lyricsService.setSourcePriority(lyricsConfig.sourcePriority)
   lyricsService.applyConfig(lyricsOnlineEnabled, lyricsLrclibBaseUrl)
   localApiService.publishSnapshot(latestMiniPlayerSnapshot)
   phoneRemoteService.publishSnapshot(latestMiniPlayerSnapshot)
@@ -5731,9 +5792,9 @@ app.on('before-quit', () => {
   phoneRemoteDiscoveryService.destroy()
   void parallaxService.stop()
   // §20 Commit 2. Release the mDNS socket on quit so a relaunched Astra doesn't fight the
-  // prior instance for the multicast group. Idempotent — safe even when no advert was running.
+  // prior instance for the multicast group. Idempotent - safe even when no advert was running.
   parallaxDiscoveryService.destroy()
-  // §20 Commit 3. Close the sink listener port. Fire-and-forget — the listen socket will close
+  // §20 Commit 3. Close the sink listener port. Fire-and-forget - the listen socket will close
   // when the process exits regardless, this just keeps the quit log clean.
   void parallaxSinkListener.stop().catch((error) => {
     console.warn('Failed to stop Parallax sink listener on quit:', error)
@@ -6469,10 +6530,41 @@ ipcMain.handle('lyrics:getStatus', () => {
   return lyricsService.getStatus()
 })
 
+ipcMain.handle('lyrics:getSourcePriority', () => {
+  return lyricsService.getSourcePriority()
+})
+
+ipcMain.handle('lyrics:setSourcePriority', async (_event, rawPriority: unknown) => {
+  return applyLyricsConfig({
+    enabled: lyricsOnlineEnabled,
+    lrclibBaseUrl: lyricsLrclibBaseUrl,
+    sourcePriority: normalizeLyricsSourcePriority(rawPriority)
+  })
+})
+
+ipcMain.handle('lyrics:discoverSources', async (_event, rawQuery: unknown) => {
+  const query = await normalizeLyricsTrackQueryResolved(rawQuery)
+  if (!query) return []
+  return lyricsService.discoverSources(query)
+})
+
+ipcMain.handle('lyrics:discoverSourceReports', async (_event, rawQuery: unknown) => {
+  const query = await normalizeLyricsTrackQueryResolved(rawQuery)
+  if (!query) return []
+  return lyricsService.discoverSourceReports(query)
+})
+
+ipcMain.handle('lyrics:enrich', async (_event, rawRequest: unknown) => {
+  const request = normalizeLyricsEnrichRequest(rawRequest)
+  if (!request) return { lines: [], detectedLanguage: null }
+  return lyricsTranslationService.enrich(request)
+})
+
 ipcMain.handle('lyrics:setEnabled', async (_event, enabled: unknown) => {
   return applyLyricsConfig({
     enabled: Boolean(enabled),
-    lrclibBaseUrl: lyricsLrclibBaseUrl
+    lrclibBaseUrl: lyricsLrclibBaseUrl,
+    sourcePriority: lyricsService.getSourcePriority()
   })
 })
 
@@ -6486,12 +6578,13 @@ ipcMain.handle('lyrics:setLrclibBaseUrl', async (_event, rawBaseUrl: unknown) =>
   }
   return applyLyricsConfig({
     enabled: lyricsOnlineEnabled,
-    lrclibBaseUrl
+    lrclibBaseUrl,
+    sourcePriority: lyricsService.getSourcePriority()
   })
 })
 
 ipcMain.handle('lyrics:getForTrack', async (_event, rawQuery: unknown) => {
-  const query = normalizeLyricsTrackQuery(rawQuery)
+  const query = await normalizeLyricsTrackQueryResolved(rawQuery)
   if (!query) {
     return {
       status: 'not_found' as const,
@@ -6502,7 +6595,7 @@ ipcMain.handle('lyrics:getForTrack', async (_event, rawQuery: unknown) => {
 })
 
 ipcMain.handle('lyrics:refreshForTrack', async (_event, rawQuery: unknown) => {
-  const query = normalizeLyricsTrackQuery(rawQuery)
+  const query = await normalizeLyricsTrackQueryResolved(rawQuery)
   if (!query) {
     return {
       status: 'not_found' as const,
@@ -6543,10 +6636,12 @@ ipcMain.handle('lyrics:setTrackOffset', async (_event, rawTrackPaths: unknown, r
 })
 
 ipcMain.handle('lyrics:resetToDefaults', async () => {
+  lyricsTranslationService.clearCache()
   await library.clearLyricsCache()
   return applyLyricsConfig({
     enabled: false,
-    lrclibBaseUrl: LRCLIB_OFFICIAL_BASE_URL
+    lrclibBaseUrl: LRCLIB_OFFICIAL_BASE_URL,
+    sourcePriority: [...DEFAULT_LYRICS_SOURCE_PRIORITY]
   })
 })
 
@@ -7028,8 +7123,8 @@ ipcMain.handle('parallax:getStatus', () => {
   return parallaxService.getStatus()
 })
 
-// §14.1.4 / §19.18(e) — sink-side artwork fetch. Main holds the token; renderer never sees it
-// (§14.1.2 invariant). Returns a base64 data URL on success, null on any failure — Zone Display
+// §14.1.4 / §19.18(e) - sink-side artwork fetch. Main holds the token; renderer never sees it
+// (§14.1.2 invariant). Returns a base64 data URL on success, null on any failure - Zone Display
 // falls back to placeholder.
 ipcMain.handle('parallax:fetchSinkArtwork', async (_event, streamId: unknown) => {
   if (typeof streamId !== 'string' || streamId.length === 0) return null
@@ -7047,7 +7142,7 @@ ipcMain.handle(
   }
 )
 
-// §14.1.4 — device-identity for the Zone Display identity card. Returns this machine's OS hostname
+// §14.1.4 - device-identity for the Zone Display identity card. Returns this machine's OS hostname
 // and LAN IPv4 addresses regardless of whether the Parallax host is currently enabled, so the
 // unpaired/revoked surface ("This endpoint") can identify the device even when host mode is off.
 ipcMain.handle('parallax:getEndpointIdentity', () => {
@@ -7100,7 +7195,7 @@ ipcMain.handle('parallax:setHostPort', async (_event, rawPort: unknown) => {
 })
 
 // §14.1.2 follow-up (Codex round 1, finding 3). Renderer-facing manual-reconnect that reuses
-// the credential main already holds — eliminates the need for SettingsView to keep the raw
+// the credential main already holds - eliminates the need for SettingsView to keep the raw
 // token in component state just so it can drive a Connect button.
 ipcMain.handle('parallax:reconnectFromPersisted', async () => {
   if (!parallaxSinkConnection) {
@@ -7112,7 +7207,7 @@ ipcMain.handle('parallax:reconnectFromPersisted', async () => {
 
 // §14.1.2 follow-up (Codex round 2, finding 1). Renderer calls this from parallaxStore.init()
 // once the audio engine + event subscriptions are wired. Boot-path auto-reconnect previously
-// fired from main during initialize() — but `onSinkEvent` / `onSinkAudioChunk` need mainWindow
+// fired from main during initialize() - but `onSinkEvent` / `onSinkAudioChunk` need mainWindow
 // to exist + the renderer store to be subscribed, otherwise the join's `stream-start` event
 // and early audio chunks are silently dropped. Moving the trigger to the renderer guarantees
 // the host data path is alive before any /join completes. Returns `{ scheduled: boolean }` so
@@ -7121,7 +7216,7 @@ ipcMain.handle('parallax:reconnectFromPersisted', async () => {
 ipcMain.handle('parallax:startAutoReconnect', () => {
   if (!parallaxSinkConnection) return { scheduled: false, reason: 'no-persisted-connection' as const }
   if (parallaxHostConfig.enabled) return { scheduled: false, reason: 'host-mode-active' as const }
-  // §20 Commit 1. Auto-reconnect honors the sink-role toggle — turning the sink off must not
+  // §20 Commit 1. Auto-reconnect honors the sink-role toggle - turning the sink off must not
   // leave a background reconnect loop running. Persisted credentials are preserved (use
   // "Forget Host" for explicit credential wipe per §14.1.2).
   if (!parallaxSinkEnabled) return { scheduled: false, reason: 'sink-disabled' as const }
@@ -7161,7 +7256,7 @@ ipcMain.handle('parallax:setSinkEnabled', async (_event, enabled: unknown) => {
 // §20 Commit 2 / Pillar 3. mDNS advertisement, honoring host-vs-sink precedence (a machine is host
 // XOR sink). A host advertises role=host so a paired sink can relocate it by UUID after its IP
 // changes (Pillar 3); a sink advertises role=sink on the listener port so the pairing wizard can
-// discover it (§20). Idempotent — startAdvertising replaces any prior advert; with neither role
+// discover it (§20). Idempotent - startAdvertising replaces any prior advert; with neither role
 // active we stop advertising entirely. Call this whenever host-enabled or sink-enabled changes.
 function refreshParallaxAdvertisement(): void {
   if (!parallaxEndpointUuid) return
@@ -7236,7 +7331,7 @@ function stopParallaxDiscoveryAdvertisement(): void {
 // §20 Commit 3. Sink HTTP listener lifecycle. Started when sink-enabled at boot or via toggle,
 // stopped on disable. Bind failures (port in use) leave the sink not pairable; the wizard pair
 // flow just won't reach this device until the port frees. Returns true on successful bind so
-// callers (boot path, setSinkEnabled IPC) can decide whether to advertise — Codex round 1
+// callers (boot path, setSinkEnabled IPC) can decide whether to advertise - Codex round 1
 // finding (medium): no point advertising an endpoint we can't actually serve.
 async function startParallaxSinkListener(): Promise<boolean> {
   if (!parallaxSinkEnabled) return false
@@ -7263,7 +7358,7 @@ async function stopParallaxSinkListener(): Promise<void> {
 async function startParallaxSinkSurface(): Promise<void> {
   const bound = await startParallaxSinkListener()
   if (!bound) {
-    // Listener didn't bind — don't advertise a dead endpoint.
+    // Listener didn't bind - don't advertise a dead endpoint.
     stopParallaxDiscoveryAdvertisement()
     return
   }
@@ -7276,7 +7371,7 @@ async function stopParallaxSinkSurface(): Promise<void> {
 }
 
 // Forward bonjour 'added' / 'removed' events to the renderer. Renderer keeps its own map keyed
-// by endpointUuid || `${address}:${port}` and reconciles. Subscribed once at construction —
+// by endpointUuid || `${address}:${port}` and reconciles. Subscribed once at construction -
 // no add/remove required because the wrapper itself starts/stops the underlying browser based
 // on the IPCs below.
 parallaxDiscoveryService.on('event', (event: ParallaxDiscoveryEvent) => {
@@ -7297,7 +7392,7 @@ ipcMain.handle('parallax:stopDiscoveryBrowse', () => {
 
 // §20 Commit 3 host-side pair flow IPCs. Wizard calls `initiate` with the sink's base URL (from
 // discovery or manual entry), waits for the user to read the sink's PIN, then calls `submitPin`.
-// `cancel` discards the candidate locally — the sink will time out on its own per §20.7.
+// `cancel` discards the candidate locally - the sink will time out on its own per §20.7.
 ipcMain.handle('parallax:initiatePair', async (_event, sinkBaseUrl: unknown) => {
   if (typeof sinkBaseUrl !== 'string' || sinkBaseUrl.length === 0) {
     throw new Error('sinkBaseUrl is required.')
@@ -7339,7 +7434,7 @@ ipcMain.handle('parallax:publishHostStreamStart', (_event, info: Omit<ParallaxSt
   return parallaxService.publishHostStreamStart(info, options ?? {})
 })
 
-// §21 Gapless sink handoff — pre-announce / withdraw / promote the next stream.
+// §21 Gapless sink handoff - pre-announce / withdraw / promote the next stream.
 ipcMain.handle('parallax:publishHostNextStreamStart', (_event, info: Omit<ParallaxStreamInfo, 'chunkFrames' | 'groupLatencyMs' | 'createdAt'>, options: ParallaxHostNextStreamStartOptions) => {
   return parallaxService.publishHostNextStreamStart(info, options)
 })
@@ -7429,7 +7524,7 @@ ipcMain.handle('parallax:resetToDefaults', async () => {
 
 // §14.1.2 / §16.6 / §16.8. "Forget host" path. Stops any in-flight reconnect, disconnects an
 // established connection if any, and wipes the persisted credential. After this the sink is
-// back to the initial unpaired state — the only path forward is re-pair via PIN.
+// back to the initial unpaired state - the only path forward is re-pair via PIN.
 ipcMain.handle('parallax:forgetSinkConnection', async () => {
   cancelParallaxAutoReconnect()
   const connectionToForget = parallaxSinkConnection ? { ...parallaxSinkConnection } : null
@@ -7729,6 +7824,207 @@ ipcMain.on('audio:updateProgressiveStreamPosition', (event, sessionId: number, c
 
 ipcMain.handle('audio:cancelProgressiveStream', async (_event, sessionId: number) => {
   await cancelProgressiveStreamSession(sessionId)
+})
+
+ipcMain.handle('cloud-sync:apple-music-auth', async (_event, params: { scriptText?: string; cookieHeader?: string; token?: string; disconnect?: boolean }) => {
+  try {
+    if (params?.disconnect) {
+      defaultAppleMusicSession.mediaUserToken = null
+      defaultAppleMusicSession.developerToken = null
+      try {
+        const authSession = session.fromPartition('persist:apple_music_auth')
+        await authSession.clearStorageData()
+      } catch {}
+      return {
+        authenticated: false,
+        developerToken: null,
+        mediaUserToken: null
+      }
+    }
+    if (params?.token) {
+      defaultAppleMusicSession.mediaUserToken = params.token
+    }
+    if (params?.scriptText) {
+      defaultAppleMusicSession.scrapeTokenFromScript(params.scriptText)
+    }
+    if (params?.cookieHeader) {
+      defaultAppleMusicSession.extractMutFromCookie(params.cookieHeader)
+    }
+    if (!defaultAppleMusicSession.developerToken) {
+      await defaultAppleMusicSession.fetchDeveloperToken()
+    }
+    return {
+      authenticated: defaultAppleMusicSession.isAuthenticated(),
+      developerToken: defaultAppleMusicSession.developerToken,
+      mediaUserToken: defaultAppleMusicSession.mediaUserToken
+    }
+  } catch (error: any) {
+    return {
+      authenticated: false,
+      developerToken: defaultAppleMusicSession.developerToken,
+      mediaUserToken: defaultAppleMusicSession.mediaUserToken,
+      error: error?.message || 'Apple Music authentication error'
+    }
+  }
+})
+
+ipcMain.handle('cloud-sync:apple-music-status', async () => {
+  return {
+    authenticated: defaultAppleMusicSession.isAuthenticated(),
+    developerToken: defaultAppleMusicSession.developerToken,
+    mediaUserToken: defaultAppleMusicSession.mediaUserToken
+  }
+})
+
+ipcMain.handle('cloud-sync:apple-music-disconnect', async () => {
+  defaultAppleMusicSession.mediaUserToken = null
+  defaultAppleMusicSession.developerToken = null
+  try {
+    const authSession = session.fromPartition('persist:apple_music_auth')
+    await authSession.clearStorageData()
+  } catch {}
+  return {
+    authenticated: false,
+    developerToken: null,
+    mediaUserToken: null
+  }
+})
+
+ipcMain.handle('cloud-sync:apple-music-login-window', async (event) => {
+  const win = BrowserWindow.fromWebContents(event.sender)
+  return defaultAppleMusicSession.openInteractiveLoginWindow(win)
+})
+
+ipcMain.handle('cloud-sync:apple-music-match', async (_event, track: { isrc?: string | null; title?: string | null; artist?: string | null }) => {
+  return defaultAppleMusicStream.matchCatalogTrack(track)
+})
+
+ipcMain.handle('cloud-sync:apple-music-select-stream', async (_event, params: { tier?: string; audioTraits: string[]; preferAtmos?: boolean }) => {
+  const variant = defaultAppleMusicStream.selectStreamVariant(params.audioTraits, params.tier || params.preferAtmos)
+  defaultAppleMusicStream.lastSelectedTier = params.tier || null
+  defaultAppleMusicStream.lastSelectedVariant = variant
+  return variant
+})
+
+ipcMain.handle('cloud-sync:apple-music-transform-init', async (_event, rawInitBuf: Uint8Array) => {
+  const buf = Buffer.isBuffer(rawInitBuf) ? rawInitBuf : Buffer.from(rawInitBuf)
+  const transformed = transformFairPlayInitSegment(buf)
+  return new Uint8Array(transformed.buffer, transformed.byteOffset, transformed.byteLength)
+})
+
+ipcMain.handle('cloud-sync:youtube-music-auth', async (_event, params: { sapisid?: string; cookieHeader?: string; accessToken?: string; refreshToken?: string; disconnect?: boolean }) => {
+  try {
+    if (params?.disconnect) {
+      defaultYouTubeMusicService.connected = false
+      defaultYouTubeMusicService.sapisid = null
+      defaultYouTubeMusicService.cookieHeader = null
+      defaultYouTubeMusicService.oauthToken = null
+      defaultYouTubeMusicService.refreshToken = null
+      return {
+        authenticated: false,
+        sapisid: null,
+        oauthToken: null
+      }
+    }
+    if (params?.accessToken) {
+      defaultYouTubeMusicService.authenticateWithOAuth(params.accessToken, params.refreshToken)
+    } else if (params?.cookieHeader) {
+      defaultYouTubeMusicService.authenticateWithFullCookie(params.cookieHeader)
+    } else if (params?.sapisid) {
+      defaultYouTubeMusicService.authenticateWithSessionCookie(params.sapisid)
+    }
+    return {
+      authenticated: defaultYouTubeMusicService.connected,
+      sapisid: defaultYouTubeMusicService.sapisid,
+      oauthToken: defaultYouTubeMusicService.oauthToken
+    }
+  } catch (error: any) {
+    return {
+      authenticated: false,
+      error: error?.message || 'YouTube Music authentication error'
+    }
+  }
+})
+
+ipcMain.handle('cloud-sync:youtube-music-status', async () => {
+  return defaultYouTubeMusicService.getAuthStatus()
+})
+
+ipcMain.handle('cloud-sync:youtube-music-disconnect', async () => {
+  defaultYouTubeMusicService.connected = false
+  defaultYouTubeMusicService.sapisid = null
+  defaultYouTubeMusicService.cookieHeader = null
+  defaultYouTubeMusicService.oauthToken = null
+  defaultYouTubeMusicService.refreshToken = null
+  return {
+    authenticated: false,
+    sapisid: null,
+    oauthToken: null
+  }
+})
+
+ipcMain.handle('cloud-sync:get-ytm-feed', async (_event, params?: { mood?: string }) => {
+  return defaultYouTubeMusicService.getHomeFeed(params?.mood)
+})
+
+ipcMain.handle('cloud-sync:ytm-search', async (_event, query: string) => {
+  return defaultYouTubeMusicService.searchSongs(query)
+})
+
+ipcMain.handle('cloud-sync:ytm-search-catalog', async (_event, query: string) => {
+  return defaultYouTubeMusicService.searchCatalog(query)
+})
+
+ipcMain.handle('cloud-sync:ytm-radio', async (_event, videoId: string, seedTitle?: string, seedArtist?: string) => {
+  return defaultYouTubeMusicService.getRadioTracks(videoId, seedTitle, seedArtist)
+})
+
+ipcMain.handle('cloud-sync:apple-music-search', async (_event, query: string) => {
+  return defaultAppleMusicStream.searchCatalog(query)
+})
+
+ipcMain.handle('cloud-sync:apple-music-lookup', async (_event, songId: string) => {
+  return defaultAppleMusicStream.lookupSong(songId)
+})
+
+ipcMain.handle('cloud-sync:get-ytm-playlist', async (_event, playlistId: string) => {
+  return defaultYouTubeMusicService.getPlaylistSongs(playlistId)
+})
+
+ipcMain.handle('cloud-sync:ytm-resolve-stream', async (_event, videoId: string) => {
+  return defaultYouTubeMusicService.resolveYoutubeAudioUrl(videoId)
+})
+
+ipcMain.handle('cloud-sync:ytm-lookup', async (_event, videoId: string) => {
+  return defaultYouTubeMusicService.lookupSongMetadata(videoId)
+})
+
+ipcMain.handle('cloud-sync:ytm-scrobble', async (_event, params: { videoId: string; currentTime: number; duration?: number }) => {
+  if (!params?.videoId || typeof params.currentTime !== 'number') return false
+  return defaultYouTubeMusicService.recordPlaybackStats(params.videoId, params.currentTime, params.duration)
+})
+
+ipcMain.handle('cloud-sync:resolve-stream-url', async (_event, filePath: string) => {
+  if (!filePath || typeof filePath !== 'string') return filePath
+  if (filePath.startsWith('apple_music://') || filePath.startsWith('am-')) {
+    const songId = filePath.replace(/^apple_music:\/\/+/, '').replace(/^am-/, '')
+    return (await defaultAppleMusicStream.resolveStreamUrl(songId)) || filePath
+  }
+  if (
+    filePath.startsWith('youtube_music://') ||
+    filePath.startsWith('ytm-') ||
+    filePath.includes('youtube.com') ||
+    filePath.includes('youtu.be')
+  ) {
+    const videoId = extractCleanVideoId(filePath)
+    if (videoId) {
+      return (await defaultYouTubeMusicService.resolveYoutubeAudioUrl(videoId)) || filePath
+    }
+  }
+  if (filePath.startsWith('network://')) {
+    return filePath.replace(/^network:\/\/+/, '')
+  }
+  return filePath
 })
 
 ipcMain.handle('audio:getReplayGainScanEnabled', () => {
@@ -9747,8 +10043,85 @@ ipcMain.handle('library:resetTrackRatings', async () => {
 // Recently Played IPC handlers
 // ============================================
 
-ipcMain.handle('library:getRecentlyPlayed', (_event, limit?: number) => {
-  return library.getRecentlyPlayed(limit)
+const recentlyPlayedMetadataAttempts = new Map<string, number>()
+
+function needsOnlineRecentlyPlayedMetadata(track: {
+  path: string
+  title: string
+  artist: string
+  album: string
+}): boolean {
+  const isYtm = track.path.startsWith('youtube_music://') || track.path.startsWith('ytm-')
+  const isApple = track.path.startsWith('apple_music://') || track.path.startsWith('am-')
+  if (!isYtm && !isApple) return false
+  const attemptedAt = recentlyPlayedMetadataAttempts.get(track.path)
+  if (attemptedAt && Date.now() - attemptedAt < 5 * 60_000) return false
+  const title = typeof track.title === 'string' ? track.title.trim() : ''
+  const artist = typeof track.artist === 'string' ? track.artist.trim() : ''
+  const album = typeof track.album === 'string' ? track.album.trim() : ''
+  const placeholderTitle = !title ||
+    title === track.path ||
+    /^\d+$/.test(title) ||
+    title === 'Apple Music Track' ||
+    title === 'YouTube Music Track' ||
+    title === 'Unknown Track' ||
+    title === 'Unknown Title'
+  const placeholderArtist = !artist ||
+    artist === 'Unknown Artist' ||
+    artist === 'Apple Music' ||
+    artist === 'YouTube Music'
+  const placeholderAlbum = !album || album === 'Unknown Album'
+  return placeholderTitle || placeholderArtist || placeholderAlbum
+}
+
+async function enrichRecentlyPlayedMetadata<T extends {
+  path: string
+  title: string
+  artist: string
+  album: string
+  duration: number
+}>(tracks: T[]): Promise<T[]> {
+  return Promise.all(tracks.map(async (track) => {
+    if (!needsOnlineRecentlyPlayedMetadata(track)) return track
+    recentlyPlayedMetadataAttempts.set(track.path, Date.now())
+    try {
+      if (track.path.startsWith('youtube_music://') || track.path.startsWith('ytm-')) {
+        const videoId = extractCleanVideoId(track.path)
+        if (!videoId) return track
+        const meta = await defaultYouTubeMusicService.lookupSongMetadata(videoId)
+        if (!meta) return track
+        library.updateOnlineListeningSessionMetadata(track.path, meta)
+        return {
+          ...track,
+          title: meta.title,
+          artist: meta.artist,
+          album: meta.album || track.album,
+          duration: meta.duration || track.duration
+        }
+      }
+      const meta = await defaultAppleMusicStream.lookupSong(track.path)
+      if (!meta) return track
+      library.updateOnlineListeningSessionMetadata(track.path, {
+        title: meta.title,
+        artist: meta.artist,
+        album: meta.album,
+        duration: meta.duration
+      })
+      return {
+        ...track,
+        title: meta.title,
+        artist: meta.artist,
+        album: meta.album || track.album,
+        duration: meta.duration || track.duration
+      }
+    } catch {
+      return track
+    }
+  }))
+}
+
+ipcMain.handle('library:getRecentlyPlayed', async (_event, limit?: number) => {
+  return enrichRecentlyPlayedMetadata(library.getRecentlyPlayed(limit))
 })
 
 ipcMain.handle('library:markTrackLatestSyncSeen', async (_event, trackPath: string) => {
@@ -10177,8 +10550,19 @@ function resolveRemoteTrackDurationSeconds(filePath: string): number | null {
 }
 
 function resolveProgressiveStreamSourceType(filePath: string): RemoteStreamSourceType {
+  if (!filePath || typeof filePath !== 'string') return 'local'
   if (isSubsonicPath(filePath)) return 'subsonic'
   if (isJellyfinPath(filePath)) return 'jellyfin'
+  if (filePath.startsWith('apple_music://') || filePath.startsWith('am-')) return 'apple_music'
+  if (
+    filePath.startsWith('youtube_music://') ||
+    filePath.startsWith('ytm-') ||
+    filePath.includes('youtube.com') ||
+    filePath.includes('youtu.be')
+  ) {
+    return 'youtube_music'
+  }
+  if (isHttpUrl(filePath) || filePath.startsWith('network://')) return 'network'
   return 'local'
 }
 
@@ -10590,7 +10974,120 @@ async function openRemoteStreamResponse(
   if (isJellyfinPath(filePath)) {
     return fetchJellyfinRemoteStreamResponse(filePath, signal)
   }
-  throw new Error('Remote streaming is only available for Subsonic and Jellyfin tracks.')
+  if (filePath.startsWith('apple_music://') || filePath.startsWith('am-')) {
+    const songId = filePath.replace(/^apple_music:\/\/+/, '').replace(/^am-/, '')
+    let streamUrl = await defaultAppleMusicStream.resolveStreamUrl(songId)
+    if (!streamUrl || (!defaultAppleMusicStream.hasFairPlayKeys() && streamUrl.includes('.m3u8'))) {
+      streamUrl = (await defaultAppleMusicStream.matchYouTubeAudio(songId)) || streamUrl
+    }
+    if (!streamUrl || (!defaultAppleMusicStream.hasFairPlayKeys() && streamUrl.includes('.m3u8'))) {
+      streamUrl = `https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview/${songId}.m4a`
+    }
+
+    const isYouTubeAudio = streamUrl.includes('googlevideo.com') || streamUrl.includes('youtube') || streamUrl.includes('ytimg')
+    if (isYouTubeAudio) {
+      const res = await fetchNetworkAudioResponse(streamUrl, {
+        signal,
+        headers: defaultYouTubeMusicService.getAuthHeaders()
+      })
+      return { response: res.response, sourceType: 'apple_music' }
+    }
+
+    if (streamUrl.includes('.m3u8')) {
+      streamUrl = await defaultAppleMusicStream.resolveHlsVariantUrl(streamUrl, defaultAppleMusicStream.lastSelectedVariant)
+    }
+    let devToken = defaultAppleMusicSession.developerToken || (await defaultAppleMusicSession.fetchDeveloperToken())
+    let res: Awaited<ReturnType<typeof fetchNetworkAudioResponse>>
+    try {
+      res = await fetchNetworkAudioResponse(streamUrl, {
+        signal,
+        headers: {
+          Authorization: `Bearer ${devToken}`,
+          'Music-User-Token': defaultAppleMusicSession.mediaUserToken || '',
+          Origin: 'https://music.apple.com',
+          Referer: 'https://music.apple.com/'
+        }
+      })
+    } catch (streamError: any) {
+      const is403 = streamError?.message?.includes('403') || streamError?.message?.includes('Forbidden')
+      if (is403 && defaultAppleMusicSession.mediaUserToken) {
+        try {
+          defaultAppleMusicSession.developerToken = null
+          devToken = await defaultAppleMusicSession.fetchDeveloperToken()
+          streamUrl = (await defaultAppleMusicStream.resolveStreamUrl(songId)) || streamUrl
+          res = await fetchNetworkAudioResponse(streamUrl, {
+            signal,
+            headers: {
+              Authorization: `Bearer ${devToken}`,
+              'Music-User-Token': defaultAppleMusicSession.mediaUserToken || '',
+              Origin: 'https://music.apple.com',
+              Referer: 'https://music.apple.com/'
+            }
+          })
+          return { response: res.response, sourceType: 'apple_music' }
+        } catch {
+          // Fall through to YouTube audio match
+        }
+      }
+
+      // Seamless fail-safe fallback: match against YouTube Music catalog
+      const matchedYtUrl = await defaultAppleMusicStream.matchYouTubeAudio(songId)
+      if (matchedYtUrl) {
+        res = await fetchNetworkAudioResponse(matchedYtUrl, {
+          signal,
+          headers: defaultYouTubeMusicService.getAuthHeaders()
+        })
+        return { response: res.response, sourceType: 'apple_music' }
+      }
+      throw streamError
+    }
+    return { response: res.response, sourceType: 'apple_music' }
+  }
+  if (
+    filePath.startsWith('youtube_music://') ||
+    filePath.startsWith('ytm-') ||
+    filePath.includes('youtube.com') ||
+    filePath.includes('youtu.be')
+  ) {
+    const videoId = extractCleanVideoId(filePath)
+    if (!videoId) {
+      throw new Error(`Invalid YouTube video ID for ${filePath}`)
+    }
+    let streamUrl = await defaultYouTubeMusicService.resolveYoutubeAudioUrl(videoId)
+    if (!streamUrl) {
+      throw new Error(`Failed to resolve YouTube audio stream URL for ${filePath}`)
+    }
+    let res: Awaited<ReturnType<typeof fetchNetworkAudioResponse>>
+    try {
+      res = await fetchNetworkAudioResponse(streamUrl, {
+        signal,
+        headers: defaultYouTubeMusicService.getAuthHeaders()
+      })
+    } catch (streamError: any) {
+      const is403 = streamError?.message?.includes('403') || streamError?.message?.includes('Forbidden')
+      if (is403) {
+        // Expired YouTube CDN stream URL: purge memory cache and re-resolve afresh
+        defaultYouTubeMusicService.clearCachedStream(videoId)
+        streamUrl = await defaultYouTubeMusicService.resolveYoutubeAudioUrl(videoId)
+        if (!streamUrl) throw streamError
+        res = await fetchNetworkAudioResponse(streamUrl, {
+          signal,
+          headers: defaultYouTubeMusicService.getAuthHeaders()
+        })
+      } else {
+        throw streamError
+      }
+    }
+    return { response: res.response, sourceType: 'youtube_music' }
+  }
+  const normalizedNetworkPath = filePath.startsWith('network://')
+    ? filePath.replace(/^network:\/\/+/, '')
+    : filePath
+  if (isHttpUrl(normalizedNetworkPath)) {
+    const res = await fetchNetworkAudioResponse(normalizedNetworkPath, { signal })
+    return { response: res.response, sourceType: 'network' }
+  }
+  throw new Error('Remote streaming is only available for online audio streams, Subsonic, and Jellyfin tracks.')
 }
 
 function pumpRemoteStreamOutput(session: RemoteStreamSession, chunk: Buffer): void {
@@ -10645,21 +11142,100 @@ async function startProgressiveStreamSession(
   }
 
   const sourceType = resolveProgressiveStreamSourceType(filePath)
-  const requestedStartTimeSeconds = sourceType === 'local'
-    ? normalizeProgressiveStartTimeSeconds(options.startTimeSeconds)
-    : 0
-  const normalizedSampleRate = Number.isFinite(outputSampleRate) && outputSampleRate > 0
+  const requestedStartTimeSeconds = normalizeProgressiveStartTimeSeconds(options.startTimeSeconds)
+  let targetVariant = sourceType === 'apple_music' ? defaultAppleMusicStream.lastSelectedVariant : null
+  if (sourceType === 'apple_music' && !targetVariant) {
+    const songId = filePath.replace(/^apple_music:\/\/+/, '').replace(/^am-/, '').split('?')[0]
+    const cachedMeta = defaultAppleMusicStream.getCachedSongMetadata(songId)
+    const traits = cachedMeta?.audioTraits || ['lossless']
+    targetVariant = defaultAppleMusicStream.selectStreamVariant(traits, defaultAppleMusicStream.lastSelectedTier || 'lossless')
+  }
+  // The renderer's AudioContext consumes PCM at its own sample rate; the
+  // remote-stream worklet does not resample. Always honor the requested rate
+  // so hi-res Apple variants (96/192 kHz) do not play at the wrong speed.
+  let normalizedSampleRate = (Number.isFinite(outputSampleRate) && outputSampleRate > 0)
     ? Math.max(8_000, Math.round(outputSampleRate))
-    : 48_000
+    : (targetVariant?.sampleRate && targetVariant.sampleRate > 0
+        ? targetVariant.sampleRate
+        : 48_000)
   const dbTrack = library.getTrackByPath(filePath)
-  const normalizedChannels = Number.isFinite(expectedChannels)
-    ? Math.max(1, Math.min(8, Math.round(Number(expectedChannels))))
-    : Math.max(1, Math.min(8, dbTrack?.channels ?? 2))
+  let normalizedChannels = (Number.isFinite(expectedChannels)
+    ? Math.max(1, Math.min(12, Math.round(Number(expectedChannels))))
+    : (targetVariant?.channels && targetVariant.channels > 0
+        ? Math.max(1, Math.min(12, Math.round(targetVariant.channels)))
+        : Math.max(1, Math.min(12, dbTrack?.channels ?? 2))))
   const abortController = new AbortController()
 
   let reader: ReadableStreamDefaultReader<Uint8Array> | null = null
   let totalBytes: number | null = null
+  let ffmpegInputArgs: string[]
+
   if (sourceType === 'local') {
+    totalBytes = null
+    ffmpegInputArgs = [
+      ...(requestedStartTimeSeconds > 0 ? ['-ss', String(requestedStartTimeSeconds)] : []),
+      '-i', filePath
+    ]
+  } else if (sourceType === 'apple_music') {
+    const songId = filePath.replace(/^apple_music:\/\/+/, '').replace(/^am-/, '').split('?')[0]
+    let streamUrl = await defaultAppleMusicStream.resolveStreamUrl(songId, targetVariant || undefined)
+    const hasFairPlayKeys = defaultAppleMusicStream.hasFairPlayKeys()
+    if (!hasFairPlayKeys && (!streamUrl || streamUrl.includes('.m3u8'))) {
+      const ytUrl = await defaultAppleMusicStream.matchYouTubeAudio(songId)
+      if (ytUrl) streamUrl = ytUrl
+    }
+    if (!streamUrl || (!hasFairPlayKeys && streamUrl.includes('.m3u8'))) {
+      streamUrl = (await defaultAppleMusicStream.matchYouTubeAudio(songId)) || streamUrl
+    }
+    if (!streamUrl || (!hasFairPlayKeys && streamUrl.includes('.m3u8'))) {
+      streamUrl = await defaultAppleMusicStream.lookupPreviewUrl(songId)
+    }
+    if (!streamUrl) {
+      throw new Error(`Failed to resolve Apple Music stream for ${filePath}`)
+    }
+
+    const isYouTubeAudio = streamUrl.includes('googlevideo.com') || streamUrl.includes('youtube') || streamUrl.includes('ytimg')
+    if (isYouTubeAudio) {
+      normalizedSampleRate = (Number.isFinite(outputSampleRate) && outputSampleRate > 0)
+        ? Math.max(8_000, Math.round(outputSampleRate))
+        : 48_000
+      normalizedChannels = 2
+    }
+    let amHeaders = ''
+    let finalStreamUrl = streamUrl
+
+    if (isYouTubeAudio) {
+      const authHeaders = defaultYouTubeMusicService.getAuthHeaders()
+      amHeaders = Object.entries(authHeaders)
+        .map(([k, v]) => `${k}: ${v}`)
+        .concat([`User-Agent: ${YTM_CHROME_UA}`, ''])
+        .join('\r\n') + '\r\n'
+    } else {
+      finalStreamUrl = await defaultAppleMusicStream.resolveHlsVariantUrl(streamUrl, targetVariant)
+      const devToken = defaultAppleMusicSession.developerToken || (await defaultAppleMusicSession.fetchDeveloperToken())
+      amHeaders = [
+        `Authorization: Bearer ${devToken}`,
+        defaultAppleMusicSession.mediaUserToken ? `Music-User-Token: ${defaultAppleMusicSession.mediaUserToken}` : '',
+        'Origin: https://music.apple.com',
+        'Referer: https://music.apple.com/',
+        `User-Agent: ${APPLE_MUSIC_WEB_UA}`,
+        ''
+      ].filter(Boolean).join('\r\n') + '\r\n'
+    }
+
+    // -allowed_extensions is an HLS demuxer option, not a global FFmpeg option.
+    // Supplying it for a direct googlevideo/WebM URL makes FFmpeg abort with
+    // "Option allowed_extensions not found" before opening the input.
+    const isHlsInput = /\.m3u8(?:[?#]|$)/i.test(finalStreamUrl)
+    ffmpegInputArgs = [
+      ...(requestedStartTimeSeconds > 0 ? ['-ss', String(requestedStartTimeSeconds)] : []),
+      ...(isHlsInput
+        ? ['-protocol_whitelist', 'file,http,https,tcp,tls,crypto,data', '-allowed_extensions', 'ALL']
+        : []),
+      ...(amHeaders ? ['-headers', amHeaders] : []),
+      '-i', finalStreamUrl
+    ]
+    reader = null
     totalBytes = null
   } else {
     const { response } = await openRemoteStreamResponse(filePath, abortController.signal)
@@ -10671,14 +11247,8 @@ async function startProgressiveStreamSession(
     const contentLengthHeader = response.headers.get('content-length')
     const parsedContentLength = contentLengthHeader ? Number.parseInt(contentLengthHeader, 10) : Number.NaN
     totalBytes = Number.isFinite(parsedContentLength) && parsedContentLength > 0 ? parsedContentLength : null
+    ffmpegInputArgs = ['-i', 'pipe:0']
   }
-
-  const ffmpegInputArgs = sourceType === 'local'
-    ? [
-        ...(requestedStartTimeSeconds > 0 ? ['-ss', String(requestedStartTimeSeconds)] : []),
-        '-i', filePath
-      ]
-    : ['-i', 'pipe:0']
   const ffmpeg = spawn(
     ffmpegPath,
     [
@@ -10827,13 +11397,13 @@ async function startProgressiveStreamSession(
       ))
     })
 
-    if (sourceType === 'local') {
+    if (sourceType === 'local' || !reader) {
       try {
         if (!ffmpeg.stdin.destroyed) {
           ffmpeg.stdin.end()
         }
       } catch {
-        // FFmpeg reads local files directly; stdin is intentionally unused.
+        // Direct stream or local file; stdin is intentionally unused.
       }
     } else if (reader) {
       void (async () => {
@@ -13025,6 +13595,57 @@ async function loadAudioFile(
         })
       }
       return response
+    }
+
+    if (filePath.startsWith('apple_music://') || filePath.startsWith('am-')) {
+      const songId = filePath.replace(/^apple_music:\/\/+/, '').replace(/^am-/, '').split('?')[0]
+      let streamUrl = await defaultAppleMusicStream.resolveStreamUrl(songId)
+      if (!streamUrl || (!defaultAppleMusicStream.hasFairPlayKeys() && streamUrl.includes('.m3u8'))) {
+        streamUrl = (await defaultAppleMusicStream.matchYouTubeAudio(songId)) || streamUrl
+      }
+      if (!streamUrl || (!defaultAppleMusicStream.hasFairPlayKeys() && streamUrl.includes('.m3u8'))) {
+        streamUrl = await defaultAppleMusicStream.lookupPreviewUrl(songId)
+      }
+      if (!streamUrl) {
+        throw new Error(`Failed to resolve Apple Music stream for ${filePath}`)
+      }
+      const isYt = streamUrl.includes('googlevideo.com') || streamUrl.includes('youtube') || streamUrl.includes('ytimg')
+      const headers = isYt ? defaultYouTubeMusicService.getAuthHeaders() : { 'User-Agent': APPLE_MUSIC_WEB_UA }
+      const res = await fetchNetworkAudioResponse(streamUrl, { headers })
+      const arrayBuf = await res.response.arrayBuffer()
+      const cached = defaultAppleMusicStream.getCachedSongMetadata(songId)
+      const name = cached?.title ?? songId
+      return {
+        path: filePath,
+        name,
+        data: toStandaloneArrayBuffer(Buffer.from(arrayBuf)),
+        metadata: options.metadataMode === 'none' ? undefined : {
+          title: name,
+          artist: cached?.artist ?? 'Apple Music',
+          album: cached?.album ?? '',
+          duration: cached?.duration ?? 0,
+          format: cached?.format ?? 'aac'
+        }
+      }
+    }
+
+    if (filePath.startsWith('youtube_music://') || filePath.startsWith('ytm-')) {
+      const videoId = extractCleanVideoId(filePath)
+      if (videoId) {
+        const streamUrl = await defaultYouTubeMusicService.resolveYoutubeAudioUrl(videoId)
+        if (streamUrl) {
+          const res = await fetchNetworkAudioResponse(streamUrl, {
+            headers: defaultYouTubeMusicService.getAuthHeaders()
+          })
+          const arrayBuf = await res.response.arrayBuffer()
+          return {
+            path: filePath,
+            name: videoId,
+            data: toStandaloneArrayBuffer(Buffer.from(arrayBuf)),
+            metadata: undefined
+          }
+        }
+      }
     }
 
     // Read file as buffer

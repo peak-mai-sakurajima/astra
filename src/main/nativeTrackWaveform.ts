@@ -1,4 +1,5 @@
 import { join } from 'path'
+import { existsSync } from 'fs'
 
 export const STATIC_TRACK_WAVEFORM_RESOLUTION = 512
 const STATIC_TRACK_WAVEFORM_BYTES = STATIC_TRACK_WAVEFORM_RESOLUTION * Float32Array.BYTES_PER_ELEMENT
@@ -15,17 +16,39 @@ let nativeAddon: NativeTrackWaveformAddon | null | undefined
 let nativeAddonError: string | null = null
 let analysisWarningLogged = false
 
-function resolveAddonPath(): string {
-  return process.env.NODE_ENV === 'development' || typeof process.resourcesPath !== 'string'
-    ? join(__dirname, '../../native/build/Release/track_waveform.node')
-    : join(process.resourcesPath, 'native/track_waveform.node')
-}
-
 function getNativeAddon(): NativeTrackWaveformAddon | null {
   if (nativeAddon !== undefined) return nativeAddon
 
+  const candidatePaths = [
+    join(__dirname, '../../native/build/Release/track_waveform.node'),
+    join(__dirname, '../../resources/native/track_waveform.node'),
+    join(process.cwd(), 'native/build/Release/track_waveform.node'),
+    join(process.cwd(), 'resources/native/track_waveform.node'),
+    ...(typeof process.resourcesPath === 'string' ? [
+      join(process.resourcesPath, 'native/track_waveform.node'),
+      join(process.resourcesPath, 'app.asar.unpacked/native/build/Release/track_waveform.node'),
+      join(process.resourcesPath, 'app.asar.unpacked/resources/native/track_waveform.node')
+    ] : [])
+  ]
+
+  for (const candidate of candidatePaths) {
+    try {
+      if (existsSync(candidate)) {
+        const loaded = require(candidate) as Partial<NativeTrackWaveformAddon>
+        if (typeof loaded?.analyzeInterleavedAsync === 'function') {
+          nativeAddon = loaded as NativeTrackWaveformAddon
+          nativeAddonError = null
+          return nativeAddon
+        }
+      }
+    } catch {
+      // try next candidate
+    }
+  }
+
   try {
-    const loaded = require(resolveAddonPath()) as Partial<NativeTrackWaveformAddon>
+    const fallbackPath = join(__dirname, '../../native/build/Release/track_waveform.node')
+    const loaded = require(fallbackPath) as Partial<NativeTrackWaveformAddon>
     if (typeof loaded?.analyzeInterleavedAsync !== 'function') {
       throw new Error('Native asynchronous static waveform export is missing.')
     }

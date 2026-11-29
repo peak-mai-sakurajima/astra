@@ -1,3 +1,5 @@
+import type { ProgressiveStreamSourceType } from '../../types/remoteStream'
+
 // Track metadata
 export interface Track {
   id: string
@@ -26,16 +28,17 @@ export interface Track {
   codec?: string
   codecProfile?: string
   isAtmosJoc?: boolean
-  /** Eclipsa Audio (IAMF) source — decoded by the wasm worker to 7.1.4. */
+  /** Eclipsa Audio (IAMF) source - decoded by the wasm worker to 7.1.4. */
   isIamf?: boolean
   replayGainTrackDb?: number
   replayGainAlbumDb?: number
-  sourceType?: 'local' | 'subsonic' | 'jellyfin'
+  sourceType?: ProgressiveStreamSourceType
   sourceId?: number
   sourceTrackId?: string
   sourcePath?: string
   isAvailable?: boolean
   availabilityReason?: string
+  audioTraits?: string[]
 }
 
 // Playback state

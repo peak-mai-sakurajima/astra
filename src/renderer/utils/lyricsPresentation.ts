@@ -1,4 +1,10 @@
 import type { Track } from '../types/audio'
+import {
+  cleanLyricsArtist,
+  cleanLyricsTitle,
+  extractYoutubeMusicVideoId,
+  isPlaceholderYoutubeMetadata
+} from './lyricsMetadataCleanup'
 import type {
   LyricsFormat,
   LyricsLine,
@@ -61,6 +67,13 @@ export function getLyricsSourceLabel(source: LyricsSource, format?: LyricsFormat
   if (source === 'xlrc') return 'XLRC File'
   if (source === 'lrc') return 'LRC File'
   if (source === 'xlrcdb') return 'XLRCDB'
+  if (source === 'binimum') return format === 'plain' ? 'BiniLyrics' : 'BiniLyrics (Synced)'
+  if (source === 'unison') return format === 'plain' ? 'Unison' : 'Unison (Synced)'
+  if (source === 'blyrics') return 'Better Lyrics'
+  if (source === 'youtube') return format === 'plain' ? 'YouTube Lyrics' : 'YouTube Captions'
+  if (source === 'qq') return 'Better Lyrics Portato'
+  if (source === 'kugou') return 'Better Lyrics Legato'
+  if (source === 'musixmatch') return 'Musixmatch'
   return 'LRCLIB'
 }
 
@@ -70,18 +83,46 @@ export function getLyricsPayloadSourceLabel(payload: LyricsPayload): string {
 
 export function buildLyricsQuery(track: Track | null): LyricsTrackQuery | null {
   if (!track) return null
+
+  const isYoutubeMusic = track.sourceType === 'youtube_music'
+    || track.path.startsWith('youtube_music://')
+    || track.path.startsWith('ytm-')
+
+  if (!isYoutubeMusic) {
+    const artist = cleanLyricsArtist(track.artist) || track.artist
+    const title = cleanLyricsTitle(track.title, artist) || track.title
+    return {
+      path: track.path,
+      title,
+      artist,
+      album: track.album || undefined,
+      durationSeconds: Number.isFinite(track.duration) ? track.duration : undefined
+    }
+  }
+
+  const videoId = extractYoutubeMusicVideoId(track.path) ?? track.sourceTrackId ?? null
+  if (!videoId) return null
+  if (isPlaceholderYoutubeMetadata(track.title, track.artist, videoId)) return null
+
+  const primaryArtist = track.artistNames?.find((name) => name.trim().length > 0) ?? track.artist
+  const artist = cleanLyricsArtist(primaryArtist)
+  const title = cleanLyricsTitle(track.title, artist)
+  if (!title || !artist) return null
+
+  const hasDuration = Number.isFinite(track.duration) && track.duration > 0
   return {
     path: track.path,
-    title: track.title,
-    artist: track.artist,
-    album: track.album || undefined,
-    durationSeconds: Number.isFinite(track.duration) ? track.duration : undefined
+    title,
+    artist,
+    album: track.album ? cleanLyricsTitle(track.album) || undefined : undefined,
+    durationSeconds: hasDuration ? Math.round(track.duration) : undefined,
+    videoId
   }
 }
 
 export function getLyricsRequestKey(query: LyricsTrackQuery | null): string {
   if (!query) return '__none__'
-  return `${query.path}\u0000${query.title}\u0000${query.artist}\u0000${query.album ?? ''}\u0000${query.durationSeconds ?? ''}`
+  return `${query.path}\u0000${query.videoId ?? ''}\u0000${query.title}\u0000${query.artist}\u0000${query.album ?? ''}\u0000${query.durationSeconds ?? ''}`
 }
 
 export function getActiveLyricsResult(
@@ -155,30 +196,35 @@ function toDurationMs(durationSeconds: number | null | undefined): number | null
 export function getCompensatedLyricsTime(
   currentTimeSeconds: number,
   durationSeconds: number | null | undefined,
-  effectiveDelayMs: number
+  effectiveDelayMs: number,
+  syncOffsetSec = 0
 ): number {
   const normalizedTime = Number.isFinite(currentTimeSeconds) ? Math.max(0, currentTimeSeconds) : 0
   const normalizedDelaySeconds = Number.isFinite(effectiveDelayMs)
     ? Math.max(0, effectiveDelayMs) / 1000
     : 0
-  const compensatedTime = Math.max(0, normalizedTime - normalizedDelaySeconds)
+  const offsetSeconds = Number.isFinite(syncOffsetSec) ? syncOffsetSec : 0
+  const compensatedTime = Math.max(0, normalizedTime + offsetSeconds - normalizedDelaySeconds)
   if (typeof durationSeconds !== 'number' || !Number.isFinite(durationSeconds) || durationSeconds <= 0) {
     return compensatedTime
   }
-  return Math.min(durationSeconds, compensatedTime)
+  const maxLyricTime = Math.max(durationSeconds, durationSeconds + offsetSeconds)
+  return Math.min(maxLyricTime, compensatedTime)
 }
 
 export function getLyricsLineSeekTimeSeconds(
   timestampMs: number,
   durationSeconds: number | null | undefined,
-  effectiveDelayMs: number
+  effectiveDelayMs: number,
+  syncOffsetSec = 0
 ): number | null {
   if (!Number.isFinite(timestampMs) || timestampMs < 0) return null
 
   const normalizedDelaySeconds = Number.isFinite(effectiveDelayMs)
     ? Math.max(0, effectiveDelayMs) / 1000
     : 0
-  const seekTimeSeconds = Math.max(0, (timestampMs / 1000) + normalizedDelaySeconds)
+  const offsetSeconds = Number.isFinite(syncOffsetSec) ? syncOffsetSec : 0
+  const seekTimeSeconds = Math.max(0, (timestampMs / 1000) + normalizedDelaySeconds - offsetSeconds)
   if (typeof durationSeconds !== 'number' || !Number.isFinite(durationSeconds) || durationSeconds <= 0) {
     return seekTimeSeconds
   }

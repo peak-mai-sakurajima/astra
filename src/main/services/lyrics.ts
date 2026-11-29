@@ -21,6 +21,7 @@ import {
   createXlrcdbClientConfig,
   type XlrcdbLookupResult
 } from './lyricsXlrcdb'
+import { createDefaultLyricsSourcePool, type LyricsSourcePool } from './lyricsPool/index'
 import type {
   LyricsFormat,
   LyricsLine,
@@ -29,16 +30,23 @@ import type {
   LyricsLookupResult,
   LyricsOffsetSetResult,
   LyricsPayload,
+  LyricsSourceCandidate,
+  LyricsSourceId,
+  LyricsSourceReport,
   LyricsStatus,
+  LyricsSyncType,
   LyricsTrackOverride,
   LyricsTrackQuery,
 } from '../../types/lyrics'
 import {
+  DEFAULT_LYRICS_SOURCE_PRIORITY,
+  LYRICS_SOURCE_LABELS,
   LRCLIB_OFFICIAL_BASE_URL,
-  normalizeLrclibBaseUrl
+  normalizeLrclibBaseUrl,
+  normalizeLyricsSourcePriority,
+  toLyricsSourceCandidate
 } from '../../types/lyrics'
 
-const MAX_TRACK_OFFSET_MS = 3_600_000
 const ENHANCED_LRC_WORD_TIMESTAMP_PATTERN = /<\d{2,}:\d{2}\.\d{2,3}>/
 const RAW_NATIVE_LYRICS_TAG_IDS = new Set(['LYRICS', 'USLT', 'WM/LYRICS', '©LYR'])
 
@@ -52,6 +60,42 @@ export interface LyricsServiceLibraryApi {
 }
 
 type LyricsOnlineLookupResult = LrclibLookupResult | XlrcdbLookupResult
+
+export type SoronaOnlineLookupResult =
+  | {
+    status: 'hit'
+    lyrics: LyricsPayload
+    sourceKey: string
+    syncType: string
+    filledSourceKeys: string[]
+  }
+  | { status: 'not_found' }
+  | { status: 'transient_error'; message: string }
+
+export interface SoronaOnlineLookupProvider {
+  lookup: (query: LyricsTrackQuery) => Promise<SoronaOnlineLookupResult>
+  lookupSource?: (source: 'binimum' | 'unison', query: LyricsTrackQuery) => Promise<SoronaSourceLookupResult>
+  lookupAll?: (query: LyricsTrackQuery) => Promise<SoronaSourceLookupResult[]>
+}
+
+export type SoronaSourceLookupResult =
+  | {
+    source: 'binimum' | 'unison'
+    status: 'hit'
+    lyrics: LyricsPayload
+    sourceKey: string
+    syncType: string
+    filledSourceKeys: string[]
+  }
+  | { source: 'binimum' | 'unison'; status: 'not_found' }
+  | { source: 'binimum' | 'unison'; status: 'transient_error'; message: string }
+
+type OnlineSourceOutcome =
+  | { source: LyricsSourceId; status: 'hit'; lyrics: LyricsPayload; syncType: LyricsSyncType }
+  | { source: LyricsSourceId; status: 'not_found' }
+  | { source: LyricsSourceId; status: 'skipped' }
+  | { source: LyricsSourceId; status: 'provider_unavailable' }
+  | { source: LyricsSourceId; status: 'transient_error'; message: string; code?: string }
 
 export interface LyricsOnlineLookupProvider {
   lookup: (
@@ -74,6 +118,8 @@ interface LyricsServiceOptions {
   embeddedResolver?: typeof resolveEmbeddedLyrics
   xlrcdbProvider?: LyricsOnlineLookupProvider
   lrclibProvider?: LyricsOnlineLookupProvider
+  soronaProvider?: SoronaOnlineLookupProvider
+  sourcePool?: LyricsSourcePool
 }
 
 function normalizeText(value: unknown): string | null {
@@ -112,6 +158,50 @@ function normalizeTrackPathList(trackPaths: string[]): string[] {
   return Array.from(new Set(normalized))
 }
 
+function deriveLyricsSyncType(lyrics: LyricsPayload): LyricsSyncType {
+  if (lyrics.syncedLines.some((line) => (line.words?.length ?? 0) > 0)) return 'syllable'
+  if (lyrics.syncedLines.length > 0) return 'line'
+  return 'unsynced'
+}
+
+function normalizeOnlineTrackQuery(query: LyricsTrackQuery): LyricsTrackQuery | null {
+  const path = normalizeText(query.path)
+  const title = normalizeLrclibMetadataText(query.title)
+  const artist = normalizeLrclibMetadataText(query.artist)
+  const album = normalizeLrclibMetadataText(query.album)
+  const durationSeconds = normalizeDurationSeconds(query.durationSeconds) ?? undefined
+  if (!path || !title || !artist) return null
+  const videoId = normalizeText(query.videoId) ?? undefined
+  return { path, title, artist, album: album ?? undefined, durationSeconds, videoId }
+}
+
+function mapSoronaOutcome(
+  source: LyricsSourceId,
+  result: SoronaSourceLookupResult | SoronaOnlineLookupResult
+): OnlineSourceOutcome {
+  if (result.status === 'hit') {
+    if (result.lyrics.source !== source) return { source, status: 'not_found' }
+    return { source, status: 'hit', lyrics: result.lyrics, syncType: deriveLyricsSyncType(result.lyrics) }
+  }
+  if (result.status === 'transient_error') {
+    return { source, status: 'transient_error', message: result.message }
+  }
+  return { source, status: 'not_found' }
+}
+
+function toLyricsCacheSource(lyrics: LyricsPayload): 'binimum' | 'unison' | 'lrclib' | 'xlrcdb' | 'blyrics' | 'youtube' {
+  switch (lyrics.provider) {
+    case 'binimum':
+    case 'unison':
+    case 'lrclib':
+    case 'xlrcdb':
+    case 'youtube':
+      return lyrics.provider
+    default:
+      return 'blyrics'
+  }
+}
+
 function hasManualLyricsOverride(entry: {
   plainLyrics: string | null
   syncedLyrics: string | null
@@ -129,13 +219,17 @@ function applySyncOffsetToLines(lines: LyricsLine[], offsetMs: number): LyricsLi
 
   const shifted = lines.map((line): LyricsLine => {
     const timestampMs = Math.max(0, line.timestampMs + offsetMs)
+    const endPatch: Pick<LyricsLine, 'endTimestampMs'> = line.endTimestampMs === undefined
+      ? {}
+      : { endTimestampMs: Math.max(timestampMs, line.endTimestampMs + offsetMs) }
     if (line.kind === 'silence') {
-      return { timestampMs, text: '', kind: 'silence' }
+      return { timestampMs, ...endPatch, text: '', kind: 'silence' }
     }
 
     return {
       ...line,
       timestampMs,
+      ...endPatch,
       words: line.words?.map((word) => ({
         ...word,
         timestampMs: Math.max(0, word.timestampMs + offsetMs)
@@ -307,7 +401,10 @@ export class LyricsService {
   private readonly embeddedResolver: typeof resolveEmbeddedLyrics
   private readonly xlrcdb: LyricsOnlineLookupProvider
   private readonly lrclib: LyricsOnlineLookupProvider
+  private readonly sorona: SoronaOnlineLookupProvider | null
+  private readonly pool: LyricsSourcePool | null
   private readonly onStatusChange?: (status: LyricsStatus) => void
+  private sourcePriority: LyricsSourceId[] = [...DEFAULT_LYRICS_SOURCE_PRIORITY]
 
   constructor(options: LyricsServiceOptions) {
     this.enabled = Boolean(options.enabled)
@@ -319,12 +416,26 @@ export class LyricsService {
       requestTimeoutMs: options.requestTimeoutMs,
       now: options.now
     }))
-    this.lrclib = options.lrclibProvider ?? new LrclibLookupCoordinator(createLrclibClientConfig({
-      appVersion: options.appVersion,
-      baseUrl: this.lrclibBaseUrl,
-      requestTimeoutMs: options.requestTimeoutMs,
-      now: options.now
-    }))
+    const defaultLrclib = options.lrclibProvider
+      ? null
+      : new LrclibLookupCoordinator(createLrclibClientConfig({
+        appVersion: options.appVersion,
+        baseUrl: this.lrclibBaseUrl,
+        requestTimeoutMs: options.requestTimeoutMs,
+        now: options.now
+      }))
+    this.lrclib = options.lrclibProvider ?? defaultLrclib!
+    const usePool = Boolean(options.sourcePool)
+      || (!options.xlrcdbProvider && !options.lrclibProvider && !options.soronaProvider)
+    this.pool = usePool
+      ? options.sourcePool ?? createDefaultLyricsSourcePool({
+        appVersion: options.appVersion,
+        lrclibBaseUrl: this.lrclibBaseUrl,
+        lrclib: defaultLrclib ?? undefined,
+        now: options.now
+      })
+      : null
+    this.sorona = options.soronaProvider ?? null
     this.onStatusChange = options.onStatusChange
   }
 
@@ -364,6 +475,7 @@ export class LyricsService {
     if (normalizedBaseUrl !== this.lrclibBaseUrl) {
       this.lrclibBaseUrl = normalizedBaseUrl
       this.lrclib.setBaseUrl?.(normalizedBaseUrl)
+      this.pool?.clearCache()
       this.lastError = null
     }
     if (!this.enabled) {
@@ -371,6 +483,15 @@ export class LyricsService {
     }
     this.emitStatus()
     return this.getStatus()
+  }
+
+  getSourcePriority(): LyricsSourceId[] {
+    return [...this.sourcePriority]
+  }
+
+  setSourcePriority(priority: unknown): LyricsSourceId[] {
+    this.sourcePriority = normalizeLyricsSourcePriority(priority)
+    return this.getSourcePriority()
   }
 
   private emitStatus(): void {
@@ -474,10 +595,8 @@ export class LyricsService {
       throw new Error('Sync offset must be a finite integer value.')
     }
 
-    const normalizedOffset = Math.trunc(offsetMs)
-    if (normalizedOffset < -MAX_TRACK_OFFSET_MS || normalizedOffset > MAX_TRACK_OFFSET_MS) {
-      throw new Error(`Sync offset must be between -${MAX_TRACK_OFFSET_MS} and ${MAX_TRACK_OFFSET_MS} ms.`)
-    }
+    const truncated = Math.trunc(offsetMs)
+    const normalizedOffset = Object.is(truncated, -0) ? 0 : truncated
 
     const updated = await this.libraryApi.setLyricsTrackSyncOffset(normalizedTrackPaths, normalizedOffset)
     return {
@@ -508,7 +627,8 @@ export class LyricsService {
       title,
       artist,
       album: album ?? undefined,
-      durationSeconds
+      durationSeconds,
+      videoId: normalizeText(query.videoId) ?? undefined
     }
     const metadataSignature = createMetadataSignature(normalizedQuery)
     const trackOverride = this.libraryApi.getLyricsTrackOverride(path)
@@ -549,7 +669,7 @@ export class LyricsService {
         const shouldRefreshEmbedded = cached.source === 'embedded'
           && hasLeakedEnhancedLrcMarkers(cached)
         if (!shouldRefreshEmbedded) {
-          if (cached.source === 'lrclib' && this.enabled) {
+          if (cached.source === 'lrclib' && this.enabled && !this.pool) {
             lrclibCached = cached
           } else {
             const cachedResult = this.createLookupResultFromCache(cached, trackOffsetMs)
@@ -586,62 +706,57 @@ export class LyricsService {
       }
     }
 
-    const xlrcdbLookup = await this.xlrcdb.lookup(normalizedQuery, metadataSignature, {
-      forceRefresh: options.forceRefresh
-    })
-    if (xlrcdbLookup.status === 'hit') {
-      this.setLastError(null)
-      await this.libraryApi.upsertLyricsCache({
-        trackPath: path,
-        metadataSignature,
-        status: 'hit',
-        source: 'xlrcdb',
-        provider: 'xlrcdb',
-        plainLyrics: xlrcdbLookup.lyrics.plainLyrics,
-        syncedLyrics: xlrcdbLookup.lyrics.syncedLyrics,
-        syncedLines: xlrcdbLookup.lyrics.syncedLines
-      })
-      return {
-        status: 'hit',
-        lyrics: applyTrackOffsetToPayload(xlrcdbLookup.lyrics, trackOffsetMs),
-        cached: false
-      }
+    if (this.pool) {
+      return this.lookupOnlineWithPool(normalizedQuery, metadataSignature, trackOffsetMs, options)
     }
 
-    if (lrclibCached) {
-      if (lrclibCached.status === 'not_found' && xlrcdbLookup.status === 'not_found') {
-        await this.cacheOnlineNotFound(path, metadataSignature)
+    const soronaAggregate: { promise: Promise<SoronaOnlineLookupResult> | null } = { promise: null }
+    const outcomes = new Map<LyricsSourceId, OnlineSourceOutcome>()
+
+    for (const source of this.sourcePriority) {
+      if (source === 'lrclib' && lrclibCached) {
+        if (lrclibCached.status === 'not_found' && outcomes.get('xlrcdb')?.status === 'not_found') {
+          await this.cacheOnlineNotFound(path, metadataSignature)
+        }
+        const cachedResult = this.createLookupResultFromCache(lrclibCached, trackOffsetMs)
+        if (cachedResult) {
+          this.setLastError(null)
+          return cachedResult
+        }
       }
-      const cachedResult = this.createLookupResultFromCache(lrclibCached, trackOffsetMs)
-      if (cachedResult) {
+
+      const outcome = await this.lookupOnlineSource(
+        source,
+        normalizedQuery,
+        metadataSignature,
+        options,
+        soronaAggregate
+      )
+      outcomes.set(source, outcome)
+
+      if (outcome.status === 'hit') {
         this.setLastError(null)
-        return cachedResult
+        const cacheEntry = this.resolveCacheEntry(outcome)
+        await this.libraryApi.upsertLyricsCache({
+          trackPath: path,
+          metadataSignature,
+          status: 'hit',
+          source: cacheEntry.source,
+          provider: cacheEntry.provider,
+          plainLyrics: outcome.lyrics.plainLyrics,
+          syncedLyrics: outcome.lyrics.syncedLyrics,
+          syncedLines: outcome.lyrics.syncedLines
+        })
+        return {
+          status: 'hit',
+          lyrics: applyTrackOffsetToPayload(outcome.lyrics, trackOffsetMs),
+          cached: false
+        }
       }
     }
 
-    const lrclibLookup = await this.lrclib.lookup(normalizedQuery, metadataSignature, {
-      forceRefresh: options.forceRefresh
-    })
-    if (lrclibLookup.status === 'hit') {
-      this.setLastError(null)
-      await this.libraryApi.upsertLyricsCache({
-        trackPath: path,
-        metadataSignature,
-        status: 'hit',
-        source: 'lrclib',
-        provider: 'lrclib',
-        plainLyrics: lrclibLookup.lyrics.plainLyrics,
-        syncedLyrics: lrclibLookup.lyrics.syncedLyrics,
-        syncedLines: lrclibLookup.lyrics.syncedLines
-      })
-      return {
-        status: 'hit',
-        lyrics: applyTrackOffsetToPayload(lrclibLookup.lyrics, trackOffsetMs),
-        cached: false
-      }
-    }
-
-    if (lrclibLookup.status === 'provider_unavailable') {
+    const lrclibOutcome = outcomes.get('lrclib')
+    if (lrclibOutcome?.status === 'provider_unavailable') {
       this.setLastError(null)
       return {
         status: 'not_found',
@@ -649,23 +764,256 @@ export class LyricsService {
       }
     }
 
-    if (lrclibLookup.status === 'transient_error') {
-      this.setLastError(lrclibLookup.message)
+    if (lrclibOutcome?.status === 'transient_error') {
+      this.setLastError(lrclibOutcome.message)
       return {
         status: 'transient_error',
-        message: lrclibLookup.message,
-        code: lrclibLookup.code
+        message: lrclibOutcome.message,
+        code: lrclibOutcome.code
       }
     }
 
     this.setLastError(null)
-    if (xlrcdbLookup.status === 'not_found') {
+    const xlrcdbOutcome = outcomes.get('xlrcdb')
+    if (xlrcdbOutcome?.status === 'not_found' && lrclibOutcome?.status === 'not_found') {
       await this.cacheOnlineNotFound(path, metadataSignature)
     }
     return {
       status: 'not_found',
       reason: 'provider-not-found'
     }
+  }
+
+  private async lookupOnlineWithPool(
+    query: LyricsTrackQuery,
+    metadataSignature: string,
+    trackOffsetMs: number,
+    options: { forceRefresh?: boolean }
+  ): Promise<LyricsLookupResult> {
+    const pool = this.pool!
+    const resolved = await pool.resolve(query, { forceRefresh: options.forceRefresh })
+
+    if (resolved.status === 'hit') {
+      this.setLastError(null)
+      await this.persistOnlineHit(query.path, metadataSignature, resolved.lyrics, resolved.key)
+      return {
+        status: 'hit',
+        lyrics: applyTrackOffsetToPayload(resolved.lyrics, trackOffsetMs),
+        cached: resolved.cached
+      }
+    }
+
+    const xlrcdb = await this.lookupOnlineSource(
+      'xlrcdb',
+      query,
+      metadataSignature,
+      options,
+      { promise: null }
+    )
+    if (xlrcdb.status === 'hit') {
+      this.setLastError(null)
+      await this.persistOnlineHit(query.path, metadataSignature, xlrcdb.lyrics)
+      return {
+        status: 'hit',
+        lyrics: applyTrackOffsetToPayload(xlrcdb.lyrics, trackOffsetMs),
+        cached: false
+      }
+    }
+
+    const failure = resolved.status === 'transient_error'
+      ? resolved.message
+      : xlrcdb.status === 'transient_error'
+        ? xlrcdb.message
+        : null
+    if (failure) {
+      this.setLastError(failure)
+      return {
+        status: 'transient_error',
+        message: failure,
+        code: xlrcdb.status === 'transient_error' ? xlrcdb.code : undefined
+      }
+    }
+
+    this.setLastError(null)
+    await this.cacheOnlineNotFound(query.path, metadataSignature)
+    return { status: 'not_found', reason: 'provider-not-found' }
+  }
+
+  private async persistOnlineHit(
+    trackPath: string,
+    metadataSignature: string,
+    lyrics: LyricsPayload,
+    sourceKey: string | null = lyrics.sourceKey ?? null
+  ): Promise<void> {
+    await this.libraryApi.upsertLyricsCache({
+      trackPath,
+      metadataSignature,
+      status: 'hit',
+      source: toLyricsCacheSource(lyrics),
+      provider: lyrics.provider,
+      sourceKey,
+      plainLyrics: lyrics.plainLyrics,
+      syncedLyrics: lyrics.syncedLyrics,
+      syncedLines: lyrics.syncedLines
+    })
+  }
+
+  async discoverSourceReports(
+    query: LyricsTrackQuery,
+    options: { forceRefresh?: boolean } = {}
+  ): Promise<LyricsSourceReport[]> {
+    const normalizedQuery = normalizeOnlineTrackQuery(query)
+    if (!normalizedQuery || !this.enabled) return []
+
+    const metadataSignature = createMetadataSignature(normalizedQuery)
+    const trackOverride = this.libraryApi.getLyricsTrackOverride(normalizedQuery.path)
+    const trackOffsetMs = trackOverride?.syncOffsetMs ?? 0
+
+    if (this.pool) {
+      const [reports, xlrcdbOutcome] = await Promise.all([
+        this.pool.discover(normalizedQuery, { forceRefresh: options.forceRefresh }),
+        this.xlrcdb
+          ? this.lookupOnlineSource('xlrcdb', normalizedQuery, metadataSignature, options, { promise: null })
+              .catch((): OnlineSourceOutcome => ({ source: 'xlrcdb', status: 'not_found' }))
+          : Promise.resolve<OnlineSourceOutcome>({ source: 'xlrcdb', status: 'not_found' })
+      ])
+      const mapped = reports.map((report) => (
+        report.lyrics ? { ...report, lyrics: applyTrackOffsetToPayload(report.lyrics, trackOffsetMs) } : report
+      ))
+      if (xlrcdbOutcome.status === 'hit') {
+        mapped.push({
+          source: 'xlrcdb',
+          provider: 'xlrcdb',
+          label: LYRICS_SOURCE_LABELS.xlrcdb,
+          syncType: xlrcdbOutcome.syncType,
+          availability: 'available',
+          message: null,
+          cached: false,
+          lyrics: applyTrackOffsetToPayload(xlrcdbOutcome.lyrics, trackOffsetMs)
+        })
+      }
+      return mapped
+    }
+
+    const soronaAggregate: { promise: Promise<SoronaOnlineLookupResult> | null } = { promise: null }
+    const soronaOutcomes = this.sorona?.lookupAll
+      ? new Map((await this.sorona.lookupAll(normalizedQuery)).map(
+        (result) => [result.source, mapSoronaOutcome(result.source, result)]
+      ))
+      : null
+
+    const outcomes = await Promise.all(
+      this.sourcePriority.map((source) => {
+        if ((source === 'binimum' || source === 'unison') && soronaOutcomes) {
+          return Promise.resolve(soronaOutcomes.get(source) ?? { source, status: 'not_found' as const })
+        }
+        return this.lookupOnlineSource(
+          source,
+          normalizedQuery,
+          metadataSignature,
+          options,
+          soronaAggregate
+        )
+      })
+    )
+
+    return outcomes.map((outcome): LyricsSourceReport => {
+      const base = {
+        source: outcome.source,
+        provider: outcome.status === 'hit' ? outcome.lyrics.provider : outcome.source,
+        label: LYRICS_SOURCE_LABELS[outcome.source],
+        cached: false
+      }
+      if (outcome.status === 'hit') {
+        return {
+          ...base,
+          syncType: outcome.syncType,
+          availability: 'available',
+          message: null,
+          lyrics: applyTrackOffsetToPayload(outcome.lyrics, trackOffsetMs)
+        }
+      }
+      return {
+        ...base,
+        syncType: 'unsynced',
+        availability: outcome.status === 'transient_error' || outcome.status === 'provider_unavailable'
+          ? 'error'
+          : outcome.status === 'skipped'
+            ? 'unsupported'
+            : 'not_available',
+        message: outcome.status === 'transient_error' ? outcome.message : null,
+        lyrics: null
+      }
+    })
+  }
+
+  async discoverSources(
+    query: LyricsTrackQuery,
+    options: { forceRefresh?: boolean } = {}
+  ): Promise<LyricsSourceCandidate[]> {
+    const reports = await this.discoverSourceReports(query, options)
+    return reports
+      .map(toLyricsSourceCandidate)
+      .filter((candidate): candidate is LyricsSourceCandidate => candidate !== null)
+  }
+
+  private resolveCacheEntry(outcome: Extract<OnlineSourceOutcome, { status: 'hit' }>): {
+    source: 'binimum' | 'unison' | 'xlrcdb' | 'lrclib'
+    provider: 'binimum' | 'unison' | 'xlrcdb' | 'lrclib'
+  } {
+    if (outcome.source === 'binimum' || outcome.source === 'unison') {
+      const resolved = outcome.lyrics.source === 'unison' ? 'unison' : 'binimum'
+      return { source: resolved, provider: resolved }
+    }
+    return { source: outcome.source, provider: outcome.source }
+  }
+
+  private async lookupOnlineSource(
+    source: LyricsSourceId,
+    query: LyricsTrackQuery,
+    metadataSignature: string,
+    options: { forceRefresh?: boolean },
+    soronaAggregate: { promise: Promise<SoronaOnlineLookupResult> | null }
+  ): Promise<OnlineSourceOutcome> {
+    if (source === 'binimum' || source === 'unison') {
+      if (!this.sorona) return { source, status: 'not_found' }
+
+      if (this.sorona.lookupSource) {
+        const result = await this.sorona.lookupSource(source, query)
+        return mapSoronaOutcome(source, result)
+      }
+
+      soronaAggregate.promise ??= this.sorona.lookup(query)
+      const aggregate = await soronaAggregate.promise
+      return mapSoronaOutcome(source, aggregate)
+    }
+
+    if (source === 'xlrcdb') {
+      const result = await this.xlrcdb.lookup(query, metadataSignature, {
+        forceRefresh: options.forceRefresh
+      })
+      if (result.status === 'hit') {
+        return { source, status: 'hit', lyrics: result.lyrics, syncType: deriveLyricsSyncType(result.lyrics) }
+      }
+      if (result.status === 'skipped') return { source, status: 'skipped' }
+      if (result.status === 'provider_unavailable') return { source, status: 'provider_unavailable' }
+      if (result.status === 'transient_error') {
+        return { source, status: 'transient_error', message: result.message, code: result.code }
+      }
+      return { source, status: 'not_found' }
+    }
+
+    const result = await this.lrclib.lookup(query, metadataSignature, {
+      forceRefresh: options.forceRefresh
+    })
+    if (result.status === 'hit') {
+      return { source, status: 'hit', lyrics: result.lyrics, syncType: deriveLyricsSyncType(result.lyrics) }
+    }
+    if (result.status === 'provider_unavailable') return { source, status: 'provider_unavailable' }
+    if (result.status === 'transient_error') {
+      return { source, status: 'transient_error', message: result.message, code: result.code }
+    }
+    return { source, status: 'not_found' }
   }
 
   private createLookupResultFromCache(
@@ -682,9 +1030,10 @@ export class LyricsService {
         cached.syncedLines
       )
       if (!payload) return null
+      const keyed: LyricsPayload = cached.sourceKey ? { ...payload, sourceKey: cached.sourceKey } : payload
       return {
         status: 'hit',
-        lyrics: applyTrackOffsetToPayload(payload, trackOffsetMs),
+        lyrics: applyTrackOffsetToPayload(keyed, trackOffsetMs),
         cached: true
       }
     }

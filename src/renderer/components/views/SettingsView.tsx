@@ -56,6 +56,7 @@ import { useListeningStatsStore } from '../../stores/listeningStatsStore'
 import { useLibraryIntegrityStore } from '../../stores/libraryIntegrityStore'
 import { useRatingsStore } from '../../stores/ratingsStore'
 import RemoteServersPanel from '../settings/RemoteServersPanel'
+import StreamingAccountsPanel from '../settings/StreamingAccountsPanel'
 import {
   SLEEP_TIMER_MAX_MINUTES,
   SLEEP_TIMER_MIN_MINUTES,
@@ -94,7 +95,7 @@ import {
   PHONE_REMOTE_MIN_PORT
 } from '../../../types/phoneRemote'
 import type { LastFmProfileStatus, LastFmScrobbleProtocol } from '../../../types/lastFm'
-import { LRCLIB_OFFICIAL_BASE_URL } from '../../../types/lyrics'
+import { LYRICS_SOURCE_LABELS, LRCLIB_OFFICIAL_BASE_URL } from '../../../types/lyrics'
 import type { AppBuildInfo } from '../../../types/appBuildInfo'
 import type { CompanionApiScope } from '../../../types/companionApi'
 import type { DesktopIntegrationPrefs } from '../../../types/desktopIntegration'
@@ -490,6 +491,8 @@ export default function SettingsView() {
     errorMessage: lyricsErrorMessage,
     setEnabled: setLyricsEnabled,
     setLrclibBaseUrl: setLyricsLrclibBaseUrl,
+    sourcePriority: lyricsSourcePriority,
+    setSourcePriority: setLyricsSourcePriority,
   } = useLyricsStore()
   const lyricsDisplaySettings = useLyricsDisplaySettingsStore((state) => state.settings)
   const setLyricsWordTimingEnabled = useLyricsDisplaySettingsStore((state) => state.setWordTimingEnabled)
@@ -740,7 +743,7 @@ export default function SettingsView() {
 
   // Master on/off for the experimental Parallax feature. Enabling reveals + jumps to the dedicated
   // section; disabling fully stops host/sink networking before the section disappears (it is an
-  // experimental feature — "off" means off, not just hidden).
+  // experimental feature - "off" means off, not just hidden).
   const handleToggleParallaxExperiment = (enabled: boolean) => {
     setParallaxExperimentEnabled(enabled)
     if (enabled) {
@@ -1122,7 +1125,7 @@ export default function SettingsView() {
     if (!localApiControllerUrl) return ''
     try { return renderPairingQrSvg(localApiControllerUrl) } catch { return '' }
   }, [localApiControllerUrl])
-  // §20 Commit 4 — Codex round 1 finding (medium): the Parallax host QR was for the legacy
+  // §20 Commit 4 - Codex round 1 finding (medium): the Parallax host QR was for the legacy
   // sink-types-PIN flow which is gone. Removed.
   const lastFmEnabled = lastFmStatus?.enabled ?? false
   const lastFmAuthPending = lastFmStatus?.authPending ?? false
@@ -1143,6 +1146,15 @@ export default function SettingsView() {
   const lyricsEnabled = lyricsStatus?.enabled ?? false
   const lyricsStatusLabel = lyricsStatus?.statusMessage ?? 'Loading lyrics status...'
   const lyricsResolvedError = lyricsErrorMessage || (lyricsStatus?.lastError ?? '')
+  const moveLyricsSource = (index: number, delta: number) => {
+    const target = index + delta
+    if (target < 0 || target >= lyricsSourcePriority.length) return
+    const next = [...lyricsSourcePriority]
+    const [moved] = next.splice(index, 1)
+    if (!moved) return
+    next.splice(target, 0, moved)
+    void setLyricsSourcePriority(next)
+  }
   const diagnosticsEnabled = diagnosticsStatus?.enabled ?? false
   const diagnosticsSampleIntervalLabel = `${Math.round((diagnosticsStatus?.sampleIntervalMs ?? 15000) / 1000)} seconds`
   const diagnosticsCurrentLogPath = diagnosticsStatus?.currentLogPath ?? 'Loading diagnostics paths...'
@@ -2194,6 +2206,8 @@ export default function SettingsView() {
           </section>
             )}
 
+            {activeSectionId === 'streaming' && <StreamingAccountsPanel />}
+
             {activeSectionId === 'analyzer' && (
             <section className="settings-section settings-section-panel">
             <div className="settings-section-head">
@@ -2520,6 +2534,7 @@ export default function SettingsView() {
               <h3>Integrations</h3>
             </div>
             <div className="settings-integration-cards">
+              <StreamingAccountsPanel hideHeader />
               <div className="settings-integration-card">
                 <div className="settings-integration-card-head">
                   <h4>Scrobbling</h4>
@@ -2766,6 +2781,75 @@ export default function SettingsView() {
                       placeholder="en, ja-Latn"
                     />
                   </label>
+                  <div className="settings-field" style={{ gridColumn: '1 / -1' }}>
+                    <span className="settings-field-label">Lyrics Source Priority</span>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6 }}>
+                      {lyricsSourcePriority.map((source, index) => (
+                        <div
+                          key={source}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: 10,
+                            padding: '6px 10px',
+                            borderRadius: 10,
+                            border: '1px solid rgba(255, 255, 255, 0.08)',
+                            backgroundColor: 'rgba(255, 255, 255, 0.03)',
+                          }}
+                        >
+                          <span style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                            <span
+                              style={{
+                                width: 18,
+                                height: 18,
+                                borderRadius: 6,
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                fontSize: '0.68rem',
+                                fontWeight: 700,
+                                color: 'rgba(255, 255, 255, 0.65)',
+                                backgroundColor: 'rgba(255, 255, 255, 0.08)',
+                              }}
+                            >
+                              {index + 1}
+                            </span>
+                            <span style={{ fontSize: '0.86rem', fontWeight: 600 }}>
+                              {LYRICS_SOURCE_LABELS[source]}
+                            </span>
+                          </span>
+                          <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                            <button
+                              className="settings-toggle"
+                              disabled={index === 0}
+                              onClick={() => moveLyricsSource(index, -1)}
+                              title={`Move ${LYRICS_SOURCE_LABELS[source]} up`}
+                              style={{ padding: '2px 8px', opacity: index === 0 ? 0.4 : 1 }}
+                            >
+                              Up
+                            </button>
+                            <button
+                              className="settings-toggle"
+                              disabled={index === lyricsSourcePriority.length - 1}
+                              onClick={() => moveLyricsSource(index, 1)}
+                              title={`Move ${LYRICS_SOURCE_LABELS[source]} down`}
+                              style={{
+                                padding: '2px 8px',
+                                opacity: index === lyricsSourcePriority.length - 1 ? 0.4 : 1,
+                              }}
+                            >
+                              Down
+                            </button>
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                    <p className="settings-note" style={{ marginTop: 6 }}>
+                      Lookup runs top to bottom; the first source with lyrics wins. The dock panel always lists every
+                      source that returned lyrics for the current track.
+                    </p>
+                  </div>
                 </div>
                 <p className="settings-note">{lyricsStatusLabel}</p>
                 <p className="settings-note">Astra appends <code>/api/get</code> and <code>/api/search</code>. HTTP is supported for local mirrors.</p>
@@ -3164,7 +3248,7 @@ export default function SettingsView() {
                     {showInlinePhoneQr && localApiControllerUrl && localApiInlineQrSvg && (
                       <div className="local-api-inline-qr">
                         <div className="local-api-pairing-qr" dangerouslySetInnerHTML={{ __html: localApiInlineQrSvg }} />
-                        <p className="settings-note" style={{ textAlign: 'center', margin: 0 }}>Scan to open the remote — no new pairing needed</p>
+                        <p className="settings-note" style={{ textAlign: 'center', margin: 0 }}>Scan to open the remote - no new pairing needed</p>
                         <button
                           className="settings-btn settings-btn-primary"
                           onClick={() => { void navigator.clipboard.writeText(localApiControllerUrl) }}
@@ -3230,7 +3314,7 @@ export default function SettingsView() {
                     <span className="settings-info-value">
                       {phoneRemoteSync?.lastSyncedAt
                         ? new Date(phoneRemoteSync.lastSyncedAt).toLocaleString()
-                        : 'Never (the phone runs the sync — it picks requests up when it can reach this desktop)'}
+                        : 'Never (the phone runs the sync - it picks requests up when it can reach this desktop)'}
                     </span>
                   </div>
                 </div>

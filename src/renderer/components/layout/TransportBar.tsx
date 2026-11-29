@@ -1,5 +1,5 @@
 import { useEffect, useState, useRef, useCallback } from 'react'
-import { usePlayerStore } from '../../stores/playerStore'
+import { usePlayerStore, getCachedAppleMusicMetadata } from '../../stores/playerStore'
 import { useUIStore } from '../../stores/uiStore'
 import { useEQStore } from '../../stores/eqStore'
 import { useLibraryStore } from '../../stores/libraryStore'
@@ -23,15 +23,149 @@ import EQResponsePreview from '../eq/EQResponsePreview'
 import AudioPipelineShelf from './AudioPipelineShelf'
 import TransportLyricsShelf from './TransportLyricsShelf'
 import { useLyricsPopoutStore } from '../../stores/lyricsPopoutStore'
+import { useSlowedReverbStore } from '../../stores/slowedReverbStore'
 import { useParallaxStore } from '../../stores/parallaxStore'
 import { resolveTransportInfoLine } from '../../utils/transportInfoLine'
 import type { MiniPlayerWindowState } from '../../../types/miniPlayer'
+import type { Track } from '../../types/audio'
 
 function formatTime(seconds: number): string {
   if (!isFinite(seconds) || isNaN(seconds)) return '0:00'
   const mins = Math.floor(seconds / 60)
   const secs = Math.floor(seconds % 60)
   return `${mins}:${secs.toString().padStart(2, '0')}`
+}
+
+const QUALITY_TIERS: Array<{
+  id: 'hires' | 'atmos' | 'hires-atmos' | 'lossless-atmos' | 'lossless' | 'normal'
+  label: string
+  sublabel: string
+  badge: string
+}> = [
+  {
+    id: 'hires',
+    label: 'Hi-Res Lossless',
+    sublabel: 'ALAC up to 24-bit / 192kHz',
+    badge: 'HI-RES'
+  },
+  {
+    id: 'atmos',
+    label: 'Dolby Atmos',
+    sublabel: '12-channel EC-3 7.1.4 discrete spatial audio',
+    badge: 'ATMOS'
+  },
+  {
+    id: 'hires-atmos',
+    label: 'Hi-Res Lossless + Dolby Atmos',
+    sublabel: 'Hi-Res decoded via Astra 7.1.4 virtual room / SOFA HRTF',
+    badge: 'HI-RES + ATMOS'
+  },
+  {
+    id: 'lossless-atmos',
+    label: 'Lossless + Dolby Atmos',
+    sublabel: 'Lossless ALAC spatialized via 7.1.4 virtual room',
+    badge: 'LOSSLESS + ATMOS'
+  },
+  {
+    id: 'lossless',
+    label: 'Lossless',
+    sublabel: 'ALAC 16-bit/44.1kHz or 24-bit/48kHz stereo',
+    badge: 'LOSSLESS'
+  },
+  {
+    id: 'normal',
+    label: 'Normal / High',
+    sublabel: 'AAC 256kbps or Opus 256kbps',
+    badge: 'NORMAL'
+  }
+]
+
+export type AudioQualityTierId = 'hires' | 'atmos' | 'hires-atmos' | 'lossless-atmos' | 'lossless' | 'normal'
+
+export function isQualityTierAvailable(
+  tierId: AudioQualityTierId,
+  track: Track | null | undefined
+): boolean {
+  if (!track) return tierId === 'normal'
+  if (tierId === 'normal') return true
+
+  const isYt = track.sourceType === 'youtube_music' ||
+    track.path.startsWith('youtube_music://') ||
+    track.path.startsWith('ytm-') ||
+    track.path.includes('youtube.com') ||
+    track.path.includes('youtu.be')
+
+  if (isYt) {
+    // YouTube tracks only offer Opus 256k / AAC 256k standard quality
+    return false
+  }
+
+  const isAm = track.sourceType === 'apple_music' ||
+    track.path.startsWith('apple_music://') ||
+    track.path.startsWith('am-')
+
+  if (isAm) {
+    const cached = getCachedAppleMusicMetadata(track.path)
+    const traits = (Array.isArray(track.audioTraits) && track.audioTraits.length > 0)
+      ? track.audioTraits
+      : (Array.isArray(cached?.audioTraits) ? cached.audioTraits : [])
+    const hasHires = traits.includes('hi-res-lossless') ||
+      track.format === 'hi-res-lossless' ||
+      (track.sampleRate ? track.sampleRate >= 88200 : false)
+    const hasLossless = hasHires || traits.includes('lossless') || track.format === 'alac'
+    const hasAtmos = traits.includes('atmos') || traits.includes('spatial') || Boolean(track.isAtmosJoc) || (track.channels ? track.channels >= 12 : false)
+
+    switch (tierId) {
+      case 'lossless':
+        return hasLossless
+      case 'hires':
+        return hasHires
+      case 'atmos':
+        return hasAtmos
+      case 'lossless-atmos':
+        return hasLossless && hasAtmos
+      case 'hires-atmos':
+        return hasHires && hasAtmos
+      default:
+        return false
+    }
+  }
+
+  // Local, Subsonic, Jellyfin or other network tracks
+  const format = (track.format || '').toLowerCase()
+  const isLosslessFormat = ['flac', 'alac', 'wav', 'wave', 'aiff', 'aif', 'dsd', 'dsf', 'dff', 'pcm', 'ape', 'wv'].includes(format)
+  const isHiResSpec = Boolean(
+    (track.sampleRate && track.sampleRate > 48000) ||
+    (track.bitDepth && track.bitDepth > 16) ||
+    format === 'dsd' ||
+    format === 'dsf' ||
+    format === 'dff'
+  )
+  const isAtmosSpec = Boolean(track.isAtmosJoc || track.isIamf || (track.channels && track.channels >= 6))
+
+  const traits = Array.isArray(track.audioTraits) ? track.audioTraits : []
+  const hasMatchedLossless = traits.includes('lossless') || traits.includes('hi-res-lossless')
+  const hasMatchedHires = traits.includes('hi-res-lossless')
+  const hasMatchedAtmos = traits.includes('atmos') || traits.includes('spatial')
+
+  const hasLossless = isLosslessFormat || hasMatchedLossless
+  const hasHires = (isLosslessFormat && isHiResSpec) || hasMatchedHires
+  const hasAtmos = isAtmosSpec || hasMatchedAtmos
+
+  switch (tierId) {
+    case 'lossless':
+      return hasLossless
+    case 'hires':
+      return hasHires
+    case 'atmos':
+      return hasAtmos
+    case 'lossless-atmos':
+      return hasLossless && hasAtmos
+    case 'hires-atmos':
+      return hasHires && hasAtmos
+    default:
+      return false
+  }
 }
 
 function TransportWaveformSection({
@@ -128,6 +262,8 @@ export default function TransportBar() {
     toggleQueue,
     showInfoSidebar,
     toggleInfoSidebar,
+    showRightSidebar,
+    toggleRightSidebar,
     showPipelineShelf,
     showLyricsShelf,
     togglePipelineShelf,
@@ -158,6 +294,32 @@ export default function TransportBar() {
 
   const [showEQPopover, setShowEQPopover] = useState(false)
   const eqPopoverPresence = usePresence(showEQPopover)
+  const slowedReverbEnabled = useSlowedReverbStore((s) => s.settings.enabled)
+  const toggleSlowedReverb = useSlowedReverbStore((s) => s.toggleOpen)
+  const toggleSlowedReverbEnabled = useSlowedReverbStore((s) => s.toggleEnabled)
+  const [qualityMenuOpen, setQualityMenuOpen] = useState(false)
+  const qualityMenuRef = useRef<HTMLDivElement>(null)
+  const setAudioQualityTier = usePlayerStore((s) => s.setAudioQualityTier)
+  const selectedAudioQualityTier = usePlayerStore((s) => s.selectedAudioQualityTier)
+
+  useEffect(() => {
+    if (!qualityMenuOpen) return
+    const handleClickOutside = (e: MouseEvent) => {
+      if (qualityMenuRef.current && !qualityMenuRef.current.contains(e.target as Node)) {
+        setQualityMenuOpen(false)
+      }
+    }
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setQualityMenuOpen(false)
+    }
+    document.addEventListener('mousedown', handleClickOutside)
+    document.addEventListener('keydown', handleKeyDown)
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside)
+      document.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [qualityMenuOpen])
+
   const [miniWindowState, setMiniWindowState] = useState<MiniPlayerWindowState>({
     isOpen: false,
     alwaysOnTop: true,
@@ -260,14 +422,63 @@ export default function TransportBar() {
   const isMultichannel = (resolvedChannelCount ?? 0) > 2
   const currentCodecProfile = currentTrack?.codecProfile?.toLowerCase() ?? ''
   const currentCodec = currentTrack?.codec?.toLowerCase() ?? ''
+  const currentFormat = currentTrack?.format?.toLowerCase() ?? ''
   const showAtmosBadge = Boolean(
     currentTrack?.isAtmosJoc ||
     currentCodecProfile.includes('atmos') ||
     currentCodecProfile.includes('joc') ||
     currentCodec.includes('atmos') ||
-    currentCodec.includes('joc')
+    currentCodec.includes('joc') ||
+    (currentTrack?.channels ?? 0) >= 12
   )
   const showEclipsaBadge = Boolean(currentTrack?.isIamf || currentCodec === 'iamf')
+  const isHiRes = Boolean(
+    (currentTrack?.sampleRate && currentTrack.sampleRate >= 88200) ||
+    currentFormat === 'hi-res-lossless' ||
+    currentCodec.includes('hi-res')
+  )
+  const isLossless = Boolean(
+    !isHiRes && (
+      currentFormat === 'flac' ||
+      currentFormat === 'alac' ||
+      currentFormat === 'wav' ||
+      currentFormat === 'aiff' ||
+      currentFormat === 'dsd' ||
+      currentFormat === 'pcm' ||
+      currentCodec.includes('flac') ||
+      currentCodec.includes('alac')
+    )
+  )
+  const isOpus = Boolean(
+    !isLossless && !isHiRes && (
+      currentFormat === 'opus' ||
+      currentCodec.includes('opus') ||
+      currentTrack?.sourceType === 'youtube_music'
+    )
+  )
+  const isAac = Boolean(
+    !isLossless && !isHiRes && !isOpus && !showAtmosBadge && (
+      currentFormat === 'aac' ||
+      currentFormat === 'm4a' ||
+      currentCodec.includes('aac')
+    )
+  )
+  const spatialMode = useAudioSettingsStore((s) => s.spatialMode)
+  const isSpatialActive = spatialMode === 'binaural'
+  const currentActiveTierId = (() => {
+    if (selectedAudioQualityTier && isQualityTierAvailable(selectedAudioQualityTier, currentTrack)) {
+      return selectedAudioQualityTier
+    }
+    if (isSpatialActive) {
+      if (isHiRes && isQualityTierAvailable('hires-atmos', currentTrack)) return 'hires-atmos'
+      if (isLossless && isQualityTierAvailable('lossless-atmos', currentTrack)) return 'lossless-atmos'
+      if (isQualityTierAvailable('atmos', currentTrack)) return 'atmos'
+    }
+    if (showAtmosBadge && isQualityTierAvailable('atmos', currentTrack)) return 'atmos'
+    if (isHiRes && isQualityTierAvailable('hires', currentTrack)) return 'hires'
+    if (isLossless && isQualityTierAvailable('lossless', currentTrack)) return 'lossless'
+    return 'normal'
+  })()
   const outputDeviceLabel = (() => {
     return resolveOutputDeviceLabel(selectedOutputDeviceId, availableOutputDevices, {
       defaultRouteFallbackLabel: 'System Default Output',
@@ -315,7 +526,7 @@ export default function TransportBar() {
 
     const gainMode = audioEngine.getNormalizationMode()
     if (!currentTrack) {
-      return { value: '\u2014', dim: true, accent: false, off: false }
+      return { value: '-', dim: true, accent: false, off: false }
     }
     if (!normalizationEnabled) {
       return { value: 'OFF', dim: false, accent: false, off: true }
@@ -430,36 +641,146 @@ export default function TransportBar() {
                     linkClassName="artist-name-link-inline"
                   />
                 )
-                : '\u2014'}
+                : '-'}
             </div>
-            {(showAtmosBadge || showEclipsaBadge || isMultichannel) && (
-              <div className="transport-audio-badges">
-              {showAtmosBadge && (
-                  <span
-                    className="transport-audio-badge transport-audio-badge-atmos"
-                    title="Atmos metadata detected"
+            <div className="transport-audio-quality-container" ref={qualityMenuRef}>
+              <button
+                type="button"
+                className="transport-audio-badges-btn"
+                onClick={() => setQualityMenuOpen((prev) => !prev)}
+                title="Audio Quality - Click to switch tiers"
+                aria-haspopup="menu"
+                aria-expanded={qualityMenuOpen}
+              >
+                <div className="transport-audio-badges">
+                  {showAtmosBadge && (
+                    <span
+                      className="transport-audio-badge transport-audio-badge-atmos"
+                      title="Dolby Atmos Spatial Audio"
+                    >
+                      ATMOS
+                    </span>
+                  )}
+                  {showEclipsaBadge && (
+                    <span
+                      className="transport-audio-badge transport-audio-badge-eclipsa"
+                      title="Eclipsa Audio (IAMF) source, decoded to 7.1.4"
+                    >
+                      ECL
+                    </span>
+                  )}
+                  {isHiRes && (
+                    <span
+                      className="transport-audio-badge transport-audio-badge-hires"
+                      title={`Hi-Res Audio${currentTrack?.bitDepth ? ` - ${currentTrack.bitDepth}-bit` : ''}${currentTrack?.sampleRate ? ` - ${(currentTrack.sampleRate / 1000).toFixed(1)}kHz` : ''}`}
+                    >
+                      HI-RES
+                    </span>
+                  )}
+                  {!isHiRes && isLossless && (
+                    <span
+                      className="transport-audio-badge transport-audio-badge-lossless"
+                      title={`Lossless Audio - ${currentTrack?.format?.toUpperCase() ?? 'PCM'}`}
+                    >
+                      LOSSLESS
+                    </span>
+                  )}
+                  {isOpus && (
+                    <span
+                      className="transport-audio-badge transport-audio-badge-opus"
+                      title="Opus 256kbps streaming"
+                    >
+                      OPUS
+                    </span>
+                  )}
+                  {isAac && (
+                    <span
+                      className="transport-audio-badge transport-audio-badge-format"
+                      title="AAC streaming"
+                    >
+                      AAC
+                    </span>
+                  )}
+                  {isMultichannel && (
+                    <span
+                      className="transport-audio-badge transport-audio-badge-ch"
+                      title={`${resolvedChannelCount} discrete channels`}
+                    >
+                      <span>{resolvedChannelCount}CH</span>
+                    </span>
+                  )}
+                  {!showAtmosBadge && !showEclipsaBadge && !isHiRes && !isLossless && !isOpus && !isAac && !isMultichannel && (
+                    <span
+                      className="transport-audio-badge transport-audio-badge-format"
+                      title="Standard Audio Quality"
+                    >
+                      NORMAL
+                    </span>
+                  )}
+                  <svg
+                    className={`transport-quality-chevron ${qualityMenuOpen ? 'open' : ''}`}
+                    viewBox="0 0 12 12"
+                    width="8"
+                    height="8"
                   >
-                    ATM
-                  </span>
-                )}
-                {showEclipsaBadge && (
-                  <span
-                    className="transport-audio-badge transport-audio-badge-eclipsa"
-                    title="Eclipsa Audio (IAMF) source, decoded to 7.1.4"
-                  >
-                    ECL
-                  </span>
-                )}
-                {isMultichannel && (
-                  <span
-                    className="transport-audio-badge transport-audio-badge-ch"
-                    title={`${resolvedChannelCount} channels`}
-                  >
-                    <span>{resolvedChannelCount}CH</span>
-                  </span>
-                )}
-              </div>
-            )}
+                    <path
+                      d="M3 4.5L6 7.5L9 4.5"
+                      stroke="currentColor"
+                      strokeWidth="1.5"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      fill="none"
+                    />
+                  </svg>
+                </div>
+              </button>
+              {qualityMenuOpen && (
+                <div className="transport-quality-popover" role="menu" aria-label="Select Audio Quality Tier">
+                  <div className="transport-quality-header">Audio Quality Tier</div>
+                  {QUALITY_TIERS.map((tier) => {
+                    const isAvailable = isQualityTierAvailable(tier.id, currentTrack)
+                    const isActive = currentActiveTierId === tier.id && isAvailable
+                    return (
+                      <button
+                        key={tier.id}
+                        type="button"
+                        className={`transport-quality-option ${isActive ? 'active' : ''} ${!isAvailable ? 'unavailable' : ''}`}
+                        role="menuitem"
+                        disabled={!isAvailable}
+                        aria-disabled={!isAvailable}
+                        onClick={async () => {
+                          if (!isAvailable) return
+                          setQualityMenuOpen(false)
+                          await setAudioQualityTier(tier.id)
+                        }}
+                      >
+                        <div className="transport-quality-option-info">
+                          <div className="transport-quality-option-title-row">
+                            <span className="transport-quality-option-name">{tier.label}</span>
+                            {!isAvailable && (
+                              <span className="transport-quality-unavailable-badge">Unavailable</span>
+                            )}
+                          </div>
+                          <span className="transport-quality-option-desc">{tier.sublabel}</span>
+                        </div>
+                        {isActive && (
+                          <svg className="transport-quality-check" viewBox="0 0 16 16" width="14" height="14">
+                            <path
+                              d="M3 8.5L6.5 12L13 4.5"
+                              stroke="currentColor"
+                              strokeWidth="2"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              fill="none"
+                            />
+                          </svg>
+                        )}
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
           </div>
           {transportInfoLine && (
             transportInfoLine.action === 'open-album' && currentTrack ? (
@@ -526,7 +847,7 @@ export default function TransportBar() {
         </button>
       </div>
 
-      {/* Center: Controls + Waveform + Volume — single row */}
+      {/* Center: Controls + Waveform + Volume - single row */}
       <div className="transport-center">
         <div className="transport-controls">
           <button
@@ -662,6 +983,39 @@ export default function TransportBar() {
           <EQResponsePreview className="transport-eq-curve" width={80} height={30} showFill={false} />
         </button>
 
+        {/* Slowed & Reverb toggle button */}
+        <button
+          className={`transport-eq-btn ${slowedReverbEnabled ? 'enabled' : ''}`}
+          onClick={toggleSlowedReverb}
+          onContextMenu={(e) => {
+            e.preventDefault()
+            toggleSlowedReverbEnabled()
+          }}
+          title={
+            slowedReverbEnabled
+              ? 'Slowed & Reverb (Active) - Click to open settings, right-click to bypass'
+              : 'Slowed & Reverb (Bypassed) - Click to open settings, right-click to enable'
+          }
+          style={{
+            minWidth: 44,
+            padding: '3px 8px',
+            borderRadius: 6,
+            background: slowedReverbEnabled ? 'rgba(168, 85, 247, 0.22)' : 'rgba(255, 255, 255, 0.04)',
+            border: slowedReverbEnabled ? '1px solid #a855f7' : '1px solid rgba(255, 255, 255, 0.08)',
+            color: slowedReverbEnabled ? '#d8b4fe' : '#94a3b8',
+            fontWeight: 700,
+            fontSize: '0.72rem',
+            cursor: 'pointer',
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            letterSpacing: '0.04em',
+            transition: 'all 0.15s ease',
+          }}
+        >
+          S&R
+        </button>
+
         {/* Queue + Info stacked vertically */}
         <div className="transport-qi-stack">
           <button
@@ -683,21 +1037,32 @@ export default function TransportBar() {
               <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z"/>
             </svg>
           </button>
+          <button
+            className={`transport-qi-btn ${showRightSidebar ? 'active' : ''}`}
+            onClick={toggleRightSidebar}
+            title="Toggle Right Sidebar (Queue & Synced Lyrics)"
+            aria-label="Toggle Right Sidebar"
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <rect x="3" y="3" width="18" height="18" rx="2" />
+              <line x1="15" y1="3" x2="15" y2="21" />
+            </svg>
+          </button>
         </div>
 
-        {/* File info readout — 2x2 grid */}
+        {/* File info readout - 2x2 grid */}
         <div className="transport-file-readout">
           <div className="readout-cell">
             <span className="readout-label">FMT</span>
-            <span className="readout-value">{currentTrack?.format?.toUpperCase() ?? '—'}</span>
+            <span className="readout-value">{currentTrack?.format?.toUpperCase() ?? '-'}</span>
           </div>
           <div className="readout-cell">
             <span className="readout-label">BIT</span>
-            <span className="readout-value">{currentTrack?.bitDepth ?? '—'}</span>
+            <span className="readout-value">{currentTrack?.bitDepth ?? '-'}</span>
           </div>
           <div className="readout-cell">
             <span className="readout-label">KHZ</span>
-            <span className="readout-value">{currentTrack?.sampleRate ? (currentTrack.sampleRate / 1000).toFixed(1) : '—'}</span>
+            <span className="readout-value">{currentTrack?.sampleRate ? (currentTrack.sampleRate / 1000).toFixed(1) : '-'}</span>
           </div>
           <div className="readout-cell">
             <span className="readout-label">NORM</span>

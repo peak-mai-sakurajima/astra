@@ -31,6 +31,7 @@ import { HomeLoadingAlbumCards } from '../home/HomeLoadingCards'
 import HomeRecentTracksDrawer from '../home/HomeRecentTracksDrawer'
 import { HomeAlbumCard, HomeCollectionCard, HomeTrackRow } from '../home/HomeMediaCards'
 import type { HomePlaybackControlState } from '../home/HomePlaybackControl'
+import HomeAlgorithmicFeed from '../home/HomeAlgorithmicFeed'
 import {
   chooseGreeting,
   createStarField,
@@ -609,13 +610,17 @@ export default function HomeDashboardView() {
         </section>
 
         {!hasLibraryContent ? (
-          <div className="home-dashboard-empty">
-            <span>Your library is quiet.</span>
-            <p>Add a music folder to start building Home.</p>
-            <button type="button" className="settings-btn settings-btn-primary" onClick={() => setActiveView('library')}>Open Library</button>
-          </div>
+          <>
+            <div className="home-dashboard-empty">
+              <span>Your library is quiet.</span>
+              <p>Add a music folder to start building Home.</p>
+              <button type="button" className="settings-btn settings-btn-primary" onClick={() => setActiveView('library')}>Open Library</button>
+            </div>
+            <HomeAlgorithmicFeed />
+          </>
         ) : (
           <div className="home-dashboard-modules">
+            <HomeAlgorithmicFeed />
             {(dashboardError || actionError) && (
               <div className="home-dashboard-error" role="alert">
                 <span>{dashboardError ?? actionError}</span>

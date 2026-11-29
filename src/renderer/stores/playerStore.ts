@@ -30,10 +30,11 @@ import {
   type SessionQueueItem,
   type SessionQueueTrackSnapshot
 } from '../utils/sessionState'
+import type { ProgressiveStreamSourceType } from '../../types/remoteStream'
 
 interface RemoteLoadProgress {
   path: string
-  sourceType: 'local' | 'subsonic' | 'jellyfin'
+  sourceType: ProgressiveStreamSourceType
   stage: 'downloading' | 'streaming' | 'complete' | 'failed'
   loadedBytes: number
   totalBytes: number | null
@@ -242,9 +243,18 @@ export interface PlaybackContextOptions {
   startShuffled?: boolean
 }
 
+export type AudioQualityTierId =
+  | 'hires'
+  | 'atmos'
+  | 'hires-atmos'
+  | 'lossless-atmos'
+  | 'lossless'
+  | 'normal'
+
 interface PlayerStore {
   // State
   currentTrack: Track | null
+  selectedAudioQualityTier: AudioQualityTierId | null
   currentTrackSource: QueueTrackSource
   playbackState: PlaybackState
   currentTime: number
@@ -343,6 +353,10 @@ interface PlayerStore {
   playQueuedItem: (queueId: string, options?: { manualStart?: boolean }) => Promise<void>
   toggleShuffle: () => void
   toggleRepeat: () => void
+  infiniteRadioEnabled: boolean
+  setInfiniteRadioEnabled: (enabled: boolean) => void
+  autoPopulateRadioQueue: (seedTrack?: Track | null) => Promise<boolean>
+  triggerRadioForCurrentTrack: (seedTrack?: Track) => Promise<void>
   getResolvedUpcomingTracks: () => Track[]
   getResolvedUpcomingEntries: (limit?: number) => ResolvedQueueTrack[]
   getResolvedPreviousTracks: () => Track[]
@@ -361,7 +375,9 @@ interface PlayerStore {
   clearAssociatedOpenNotice: () => void
   getSessionSnapshot: () => PlayerSessionSnapshot
   restoreSession: (snapshot: PlayerSessionSnapshot) => Promise<void>
+  hydrateTrackMetadata: (track: Track) => void
   resetListeningHistoryTracking: (status: ListeningHistoryStatus) => void
+  setAudioQualityTier: (tier: AudioQualityTierId) => Promise<void>
 
   // Internal
   _initListeners: () => void
@@ -396,7 +412,6 @@ export const ADAPTIVE_PREBUFFER_IDLE_TIMEOUT_MS = 2000
 export const CONTEXT_HYDRATION_BATCH_SIZE = 200
 const STANDARD_TRANSITION_COALESCE_MS = 75
 export const PLAYER_VOLUME_STORAGE_KEY = 'astra-player-volume-v1'
-const NATIVE_REMOTE_FAILURE_MESSAGE = 'Native exclusive playback is local-file-only. Switch to Standard to play remote or progressive sources.'
 const IAMF_NATIVE_FAILURE_MESSAGE = 'Eclipsa (IAMF) and Parallax sources are Standard-only. Switch to Standard to play this track.'
 let nextQueueItemId = 1
 let nextPlaybackAttemptId = 1
@@ -584,7 +599,137 @@ export function stripTrackArtworkData(track: Track): QueueTrackSnapshot {
   return snapshot
 }
 
+const appleMusicMetadataCache = new Map<string, {
+  title: string
+  artist: string
+  album?: string
+  duration?: number
+  format?: string
+  bitDepth?: number
+  sampleRate?: number
+  channels?: number
+  thumbnailUrl?: string
+  audioTraits?: string[]
+}>()
+
+export function getCachedAppleMusicMetadata(trackPath: string) {
+  const cleanId = trackPath.replace(/^apple_music:\/\/+/, '').replace(/^am-/, '').replace(/^\/+/, '').split('?')[0]
+  return appleMusicMetadataCache.get(cleanId) || null
+}
+
+export function setCachedAppleMusicMetadata(trackPath: string, meta: any) {
+  const cleanId = trackPath.replace(/^apple_music:\/\/+/, '').replace(/^am-/, '').replace(/^\/+/, '').split('?')[0]
+  if (cleanId && meta) {
+    appleMusicMetadataCache.set(cleanId, {
+      title: meta.title || 'Apple Music Track',
+      artist: meta.artist || 'Unknown Artist',
+      album: meta.album,
+      duration: meta.duration,
+      format: meta.format || 'alac',
+      bitDepth: meta.bitDepth,
+      sampleRate: meta.sampleRate,
+      channels: meta.channels,
+      thumbnailUrl: meta.thumbnailUrl,
+      audioTraits: meta.audioTraits
+    })
+  }
+}
+
+const youtubeMusicMetadataCache = new Map<string, {
+  title: string
+  artist: string
+  album?: string
+  duration?: number
+  thumbnailUrl?: string
+  format?: string
+  bitDepth?: number
+  sampleRate?: number
+  channels?: number
+}>()
+
+function extractYouTubeMusicId(trackPath: string): string {
+  return trackPath.replace(/^youtube_music:\/\/+/, '').replace(/^ytm-/, '').replace(/^\/+/, '').split('?')[0].split('&')[0]
+}
+
+export function getCachedYouTubeMusicMetadata(trackPath: string) {
+  return youtubeMusicMetadataCache.get(extractYouTubeMusicId(trackPath)) || null
+}
+
+export function setCachedYouTubeMusicMetadata(trackPath: string, meta: any) {
+  const videoId = extractYouTubeMusicId(trackPath)
+  if (videoId && meta) {
+    youtubeMusicMetadataCache.set(videoId, {
+      title: meta.title || 'YouTube Music Track',
+      artist: meta.artist || 'Unknown Artist',
+      album: meta.album,
+      duration: meta.duration,
+      thumbnailUrl: meta.thumbnailUrl,
+      format: meta.format || 'opus',
+      bitDepth: meta.bitDepth,
+      sampleRate: meta.sampleRate,
+      channels: meta.channels
+    })
+  }
+}
+
+function isPlaceholderYouTubeTitle(title: string | undefined, videoId: string): boolean {
+  if (!title) return true
+  if (title === videoId) return true
+  if (/^\d+$/.test(title)) return true
+  return title === 'YouTube Music Track' || title === 'Unknown Track' || title === 'Unknown Title'
+}
+
 export function createFallbackQueueTrackSnapshot(trackPath: string): QueueTrackSnapshot {
+  if (trackPath.startsWith('youtube_music://') || trackPath.startsWith('ytm-')) {
+    const cached = getCachedYouTubeMusicMetadata(trackPath)
+    if (cached) {
+      return {
+        id: trackPath,
+        path: trackPath,
+        title: cached.title,
+        artist: cached.artist,
+        album: cached.album || '',
+        duration: cached.duration || 0,
+        format: cached.format || 'opus',
+        sourceType: 'youtube_music'
+      }
+    }
+    return {
+      id: trackPath,
+      path: trackPath,
+      title: 'YouTube Music Track',
+      artist: 'YouTube Music',
+      album: '',
+      duration: 0,
+      format: 'opus',
+      sourceType: 'youtube_music'
+    }
+  }
+  if (trackPath.startsWith('apple_music://') || trackPath.startsWith('am-')) {
+    const cached = getCachedAppleMusicMetadata(trackPath)
+    if (cached) {
+      return {
+        id: trackPath,
+        path: trackPath,
+        title: cached.title,
+        artist: cached.artist,
+        album: cached.album || '',
+        duration: cached.duration || 0,
+        format: cached.format || 'alac',
+        sourceType: 'apple_music'
+      }
+    }
+    return {
+      id: trackPath,
+      path: trackPath,
+      title: 'Apple Music Track',
+      artist: 'Apple Music',
+      album: '',
+      duration: 0,
+      format: 'alac',
+      sourceType: 'apple_music'
+    }
+  }
   return {
     id: trackPath,
     path: trackPath,
@@ -597,9 +742,53 @@ export function createFallbackQueueTrackSnapshot(trackPath: string): QueueTrackS
 }
 
 export function createQueueEntryFromTrack(track: Track): QueueTrackEntry {
+  let sanitizedTrack = track
+  const isAm = track.sourceType === 'apple_music' || track.path.startsWith('apple_music://') || track.path.startsWith('am-')
+  if (isAm) {
+    const isNumeric = Boolean(track.title && /^\d+$/.test(track.title))
+    const cleanId = track.path.replace(/^apple_music:\/\/+/, '').replace(/^am-/, '').replace(/^\/+/, '').split('?')[0]
+    if (track.title && !isNumeric && track.title !== 'Apple Music Track' && track.title !== cleanId) {
+      setCachedAppleMusicMetadata(track.path, {
+        title: track.title,
+        artist: track.artist,
+        album: track.album,
+        duration: track.duration,
+        format: track.format || 'alac',
+        bitDepth: track.bitDepth,
+        sampleRate: track.sampleRate,
+        channels: track.channels,
+        thumbnailUrl: track.artworkData
+      })
+    } else {
+      const cached = getCachedAppleMusicMetadata(track.path)
+      if (cached) {
+        sanitizedTrack = {
+          ...track,
+          title: cached.title,
+          artist: cached.artist,
+          album: cached.album || track.album,
+          duration: cached.duration || track.duration,
+          format: cached.format || track.format || 'alac',
+          bitDepth: cached.bitDepth ?? track.bitDepth,
+          sampleRate: cached.sampleRate ?? track.sampleRate,
+          channels: cached.channels ?? track.channels,
+          artworkData: cached.thumbnailUrl || track.artworkData,
+          sourceType: 'apple_music'
+        }
+      } else {
+        sanitizedTrack = {
+          ...track,
+          title: 'Apple Music Track',
+          artist: track.artist && track.artist !== 'Unknown Artist' ? track.artist : 'Apple Music',
+          format: track.format || 'alac',
+          sourceType: 'apple_music'
+        }
+      }
+    }
+  }
   return {
-    path: track.path,
-    snapshot: stripTrackArtworkData(track)
+    path: sanitizedTrack.path,
+    snapshot: stripTrackArtworkData(sanitizedTrack)
   }
 }
 
@@ -923,6 +1112,7 @@ interface RecentPlaySession {
   lastCheckpointAccumulatedSeconds: number
   trackDurationSeconds: number
   qualificationEligible: boolean
+  ytmScrobbled?: boolean
 }
 
 let nextListeningHistoryKey = 1
@@ -1058,7 +1248,7 @@ function supersedeInteractiveLoudnessAnalysis(trackPath: string | null): void {
 
 // IAMF (Eclipsa) tracks decode via the renderer wasm worker; every
 // ffmpeg-based path (bit-perfect, progressive streaming, compatibility
-// fallback) must route around them — the bundled ffmpeg 6.0 has no IAMF
+// fallback) must route around them - the bundled ffmpeg 6.0 has no IAMF
 // support, so those paths cannot ever succeed.
 function isIamfTrack(track: Track | null | undefined): boolean {
   if (!track) return false
@@ -1119,16 +1309,13 @@ function getReplayGainCandidateDb(
 
 function shouldUseNativeExclusivePath(track: Track | null | undefined): boolean {
   if (!track) return false
-  const sourceType = track.sourceType ?? 'local'
-  if (sourceType !== 'local') return false
   if (isIamfTrack(track)) return false
   return useAudioSettingsStore.getState().playbackOutputMode !== 'standard'
 }
 
 async function ensureCompatiblePlaybackMode(track: Track): Promise<void> {
-  const sourceType = track.sourceType ?? 'local'
   const iamf = isIamfTrack(track)
-  if (sourceType === 'local' && !iamf) {
+  if (!iamf) {
     return
   }
 
@@ -1137,9 +1324,7 @@ async function ensureCompatiblePlaybackMode(track: Track): Promise<void> {
     return
   }
 
-  const message = sourceType !== 'local'
-    ? NATIVE_REMOTE_FAILURE_MESSAGE
-    : IAMF_NATIVE_FAILURE_MESSAGE
+  const message = IAMF_NATIVE_FAILURE_MESSAGE
   throw createNativeOutputFailureError({
     deviceLabel: audioSettings.nativeAudioOutputStatus?.deviceLabel ?? null,
     sampleRate: track.sampleRate ?? null,
@@ -1222,6 +1407,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
   let standaloneTransitionTrackPath: string | null = null
   let standaloneTransitionIntentId: number | null = null
   let nextPlaybackIntentOverride: PlaybackIntent | null = null
+  let isAutoPopulatingRadio = false
 
   const resetContextHydrationTracking = (): void => {
     activeContextHydrationItems = []
@@ -1486,7 +1672,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
     } else {
       audioEngine.clearNextBuffer()
     }
-    // §21 Gapless sink handoff — the pre-announced next stream (if any) is now stale; withdraw it
+    // §21 Gapless sink handoff - the pre-announced next stream (if any) is now stale; withdraw it
     // from sinks. Idempotent: a no-op when nothing is pending. Re-published when the next prebuffer
     // completes.
     void useParallaxStore.getState().cancelHostNextStream()
@@ -1906,6 +2092,251 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
       })
   }
 
+  const hydrateAppleMusicTrackMetadata = (track: Track): void => {
+    const isAm = track.sourceType === 'apple_music' || track.path.startsWith('apple_music://') || track.path.startsWith('am-')
+    if (!isAm) return
+
+    const cleanId = track.path.replace(/^apple_music:\/\/+/, '').replace(/^am-/, '').replace(/^\/+/, '').split('?')[0]
+    if (!cleanId) return
+
+    const cached = getCachedAppleMusicMetadata(track.path)
+    if (cached) {
+      const currentState = get()
+      const activeTrack = currentState.currentTrack
+      if (activeTrack && (activeTrack.path === track.path || activeTrack.id === track.id)) {
+        const isNumeric = Boolean(activeTrack.title && /^\d+$/.test(activeTrack.title))
+        if (!activeTrack.title || isNumeric || activeTrack.title === cleanId || activeTrack.title === 'Apple Music Track' || activeTrack.artist === 'Unknown Artist') {
+          set({
+            currentTrack: {
+              ...activeTrack,
+              title: cached.title || activeTrack.title,
+              artist: cached.artist || activeTrack.artist,
+              album: cached.album || activeTrack.album,
+              duration: cached.duration || activeTrack.duration,
+              format: cached.format || activeTrack.format || 'alac',
+              bitDepth: cached.bitDepth ?? activeTrack.bitDepth,
+              sampleRate: cached.sampleRate ?? activeTrack.sampleRate,
+              channels: cached.channels ?? activeTrack.channels,
+              artworkData: cached.thumbnailUrl || activeTrack.artworkData,
+              sourceType: 'apple_music',
+              audioTraits: cached.audioTraits ?? activeTrack.audioTraits
+            }
+          })
+        }
+      }
+      set((s) => ({
+        queueItems: s.queueItems.map((item) => {
+          if (item.entry.path === track.path) {
+            return {
+              ...item,
+              entry: {
+                ...item.entry,
+                snapshot: {
+                  ...item.entry.snapshot,
+                  title: cached.title || item.entry.snapshot.title,
+                  artist: cached.artist || item.entry.snapshot.artist,
+                  album: cached.album || item.entry.snapshot.album,
+                  duration: cached.duration || item.entry.snapshot.duration,
+                  format: cached.format || item.entry.snapshot.format || 'alac',
+                  sourceType: 'apple_music'
+                }
+              }
+            }
+          }
+          return item
+        })
+      }))
+      const hasUsableCachedMetadata = Boolean(
+        cached.title &&
+        !/^\d+$/.test(cached.title) &&
+        cached.title !== cleanId &&
+        cached.title !== 'Apple Music Track' &&
+        cached.artist &&
+        cached.artist !== 'Unknown Artist'
+      )
+      if (hasUsableCachedMetadata) {
+        return
+      }
+    }
+
+    if (associatedMetadataInflight.has(track.path)) return
+    if (typeof window === 'undefined' || !window.electronAPI || typeof window.electronAPI.lookupAppleMusicSong !== 'function') {
+      return
+    }
+
+    associatedMetadataInflight.add(track.path)
+    void window.electronAPI.lookupAppleMusicSong(cleanId)
+      .then((meta) => {
+        if (!meta) return
+        setCachedAppleMusicMetadata(track.path, meta)
+
+        const currentState = get()
+        const activeTrack = currentState.currentTrack
+        if (activeTrack && (activeTrack.path === track.path || activeTrack.id === track.id)) {
+          const nextTrack: Track = {
+            ...activeTrack,
+            title: meta.title || activeTrack.title,
+            artist: meta.artist || activeTrack.artist,
+            album: meta.album || activeTrack.album,
+            duration: meta.duration || activeTrack.duration,
+            format: meta.format || activeTrack.format || 'alac',
+            bitDepth: meta.bitDepth ?? activeTrack.bitDepth,
+            sampleRate: meta.sampleRate ?? activeTrack.sampleRate,
+            channels: meta.channels ?? activeTrack.channels,
+            artworkData: meta.thumbnailUrl || activeTrack.artworkData,
+            sourceType: 'apple_music',
+            audioTraits: meta.audioTraits ?? activeTrack.audioTraits
+          }
+          set({
+            currentTrack: nextTrack,
+            duration: currentState.duration > 0 && currentState.duration !== 180 ? currentState.duration : (meta.duration || nextTrack.duration)
+          })
+        }
+
+        set((s) => ({
+          queueItems: s.queueItems.map((item) => {
+            if (item.entry.path === track.path) {
+              return {
+                ...item,
+                entry: {
+                  ...item.entry,
+                  snapshot: {
+                    ...item.entry.snapshot,
+                    title: meta.title || item.entry.snapshot.title,
+                    artist: meta.artist || item.entry.snapshot.artist,
+                    album: meta.album || item.entry.snapshot.album,
+                    duration: meta.duration || item.entry.snapshot.duration,
+                    format: meta.format || item.entry.snapshot.format || 'alac',
+                    sourceType: 'apple_music'
+                  }
+                }
+              }
+            }
+            return item
+          })
+        }))
+      })
+      .catch((error) => {
+        console.warn(`Failed to hydrate Apple Music metadata for ${track.path}:`, error)
+      })
+      .finally(() => {
+        associatedMetadataInflight.delete(track.path)
+      })
+  }
+
+  const mergeCachedYouTubeMusicMetadata = (track: Track): Track => {
+    const cached = getCachedYouTubeMusicMetadata(track.path)
+    if (!cached) return track
+    const videoId = extractYouTubeMusicId(track.path)
+    return {
+      ...track,
+      title: isPlaceholderYouTubeTitle(track.title, videoId) ? cached.title : track.title,
+      artist: (!track.artist || track.artist === 'Unknown Artist' || track.artist === 'YouTube Music')
+        ? cached.artist
+        : track.artist,
+      album: (!track.album || track.album === 'Unknown Album') ? (cached.album || track.album) : track.album,
+      duration: (track.duration > 0 && track.duration !== 180) ? track.duration : (cached.duration || track.duration),
+      format: track.format || cached.format || 'opus',
+      bitDepth: track.bitDepth ?? cached.bitDepth,
+      sampleRate: track.sampleRate ?? cached.sampleRate,
+      channels: track.channels ?? cached.channels,
+      artworkData: track.artworkData || cached.thumbnailUrl,
+      sourceType: 'youtube_music'
+    }
+  }
+
+  const hydrateYouTubeMusicTrackMetadata = (track: Track): void => {
+    const isYtm = track.sourceType === 'youtube_music' ||
+      track.path.startsWith('youtube_music://') ||
+      track.path.startsWith('ytm-')
+    if (!isYtm) return
+
+    const videoId = extractYouTubeMusicId(track.path)
+    if (!videoId) return
+
+    const applyMetadata = (meta: { title?: string; artist?: string; album?: string; duration?: number; thumbnailUrl?: string }): void => {
+      const currentState = get()
+      const activeTrack = currentState.currentTrack
+      if (activeTrack && (activeTrack.path === track.path || activeTrack.id === track.id)) {
+        const nextTrack: Track = {
+          ...activeTrack,
+          title: isPlaceholderYouTubeTitle(activeTrack.title, videoId)
+            ? (meta.title || activeTrack.title)
+            : activeTrack.title,
+          artist: (!activeTrack.artist || activeTrack.artist === 'Unknown Artist' || activeTrack.artist === 'YouTube Music')
+            ? (meta.artist || activeTrack.artist)
+            : activeTrack.artist,
+          album: (!activeTrack.album || activeTrack.album === 'Unknown Album')
+            ? (meta.album || activeTrack.album)
+            : activeTrack.album,
+          duration: (activeTrack.duration > 0 && activeTrack.duration !== 180)
+            ? activeTrack.duration
+            : (meta.duration || activeTrack.duration),
+          artworkData: activeTrack.artworkData || meta.thumbnailUrl,
+          sourceType: 'youtube_music'
+        }
+        set({
+          currentTrack: nextTrack,
+          duration: currentState.duration > 0 && currentState.duration !== 180
+            ? currentState.duration
+            : (meta.duration || nextTrack.duration)
+        })
+      }
+
+      set((s) => ({
+        queueItems: s.queueItems.map((item) => {
+          if (item.entry.path !== track.path) return item
+          const snapshot = item.entry.snapshot
+          return {
+            ...item,
+            entry: {
+              ...item.entry,
+              snapshot: {
+                ...snapshot,
+                title: isPlaceholderYouTubeTitle(snapshot.title, videoId) ? (meta.title || snapshot.title) : snapshot.title,
+                artist: (!snapshot.artist || snapshot.artist === 'Unknown Artist' || snapshot.artist === 'YouTube Music')
+                  ? (meta.artist || snapshot.artist)
+                  : snapshot.artist,
+                album: (!snapshot.album || snapshot.album === 'Unknown Album')
+                  ? (meta.album || snapshot.album)
+                  : snapshot.album,
+                duration: (snapshot.duration > 0 && snapshot.duration !== 180)
+                  ? snapshot.duration
+                  : (meta.duration || snapshot.duration),
+                sourceType: 'youtube_music'
+              }
+            }
+          }
+        })
+      }))
+    }
+
+    const cached = getCachedYouTubeMusicMetadata(track.path)
+    if (cached) {
+      applyMetadata(cached)
+      return
+    }
+
+    if (associatedMetadataInflight.has(track.path)) return
+    if (typeof window === 'undefined' || !window.electronAPI || typeof window.electronAPI.lookupYouTubeMusicSong !== 'function') {
+      return
+    }
+
+    associatedMetadataInflight.add(track.path)
+    void window.electronAPI.lookupYouTubeMusicSong(videoId)
+      .then((meta) => {
+        if (!meta) return
+        setCachedYouTubeMusicMetadata(track.path, meta)
+        applyMetadata(meta)
+      })
+      .catch((error) => {
+        console.warn(`Failed to hydrate YouTube Music metadata for ${track.path}:`, error)
+      })
+      .finally(() => {
+        associatedMetadataInflight.delete(track.path)
+      })
+  }
+
   const getRecentPlayThresholdSeconds = (track: Track | null): number => (
     getRecentPlayThresholdSecondsForDuration(track?.duration)
   )
@@ -2070,11 +2501,19 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
           ? { generation: session.generation, startedAt: null }
           : await getListeningHistoryStatus()
         if (!session.generation) session.generation = status.generation
+        const currentTrack = get().currentTrack
+        const activeTrack = currentTrack?.path === session.trackPath ? currentTrack : null
         const result = await window.electronAPI.library.checkpointListeningSession({
           generation: status.generation,
           sessionKey: checkpointSessionKey,
           segmentKey: checkpointSegmentKey,
           trackPath: session.trackPath,
+          title: activeTrack?.title,
+          artist: activeTrack?.artist,
+          album: activeTrack?.album,
+          audioFormat: activeTrack?.format,
+          sourceType: activeTrack?.sourceType,
+          artworkData: activeTrack?.artworkData,
           sourcePlaylistId: session.sourcePlaylistId,
           sourceContext: session.sourceContext,
           sessionStartedAt: session.sessionStartedAt,
@@ -2145,6 +2584,28 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
       (!session.counted && session.accumulatedSeconds >= session.thresholdSeconds)
       || session.accumulatedSeconds - session.lastCheckpointAccumulatedSeconds >= LISTENING_HISTORY_CHECKPOINT_SECONDS
     ) checkpointRecentPlay(session)
+
+    if (!session.ytmScrobbled && session.accumulatedSeconds >= 30) {
+      session.ytmScrobbled = true
+      const track = get().currentTrack
+      if (track) {
+        let videoId = ''
+        if (
+          track.sourceType === 'youtube_music' ||
+          track.path.startsWith('youtube_music://') ||
+          track.path.startsWith('ytm-') ||
+          track.path.includes('youtube.com') ||
+          track.path.includes('youtu.be')
+        ) {
+          const raw = track.path.replace(/^youtube_music:\/\/+/, '').replace(/^ytm-/, '').split('?')[0].split('&')[0]
+          const match = raw.match(/([a-zA-Z0-9_-]{11})/)
+          if (match) videoId = match[1]
+        }
+        if (videoId && typeof window !== 'undefined' && typeof window.electronAPI?.scrobbleYouTubeMusic === 'function') {
+          void window.electronAPI.scrobbleYouTubeMusic(videoId, session.accumulatedSeconds, track.duration)
+        }
+      }
+    }
   }
 
   const finalizeRecentPlaySession = (
@@ -2177,13 +2638,20 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
     const track = state.currentTrack
     const thresholdSeconds = getRecentPlayThresholdSeconds(track)
     const wallNow = Date.now()
+    const isOnlineTrack = track?.sourceType === 'apple_music' ||
+      track?.sourceType === 'youtube_music' ||
+      track?.sourceType === 'network' ||
+      Boolean(track?.path?.startsWith('apple_music://')) ||
+      Boolean(track?.path?.startsWith('youtube_music://')) ||
+      Boolean(track?.path?.startsWith('network://'))
+
     recentPlaySession = {
       trackPath,
       thresholdSeconds,
       accumulatedSeconds: 0,
       lastAccumulatedAtMs: state.playbackState === 'playing' ? performance.now() : null,
       counted: false,
-      allowDbWrite: track?.origin !== 'associated-external',
+      allowDbWrite: track?.origin !== 'associated-external' || isOnlineTrack,
       sourcePlaylistId: sourceContext?.type === 'playlist' ? sourceContext.playlistId : null,
       sourceContext,
       queueItemId: state.currentQueueItemId,
@@ -2927,6 +3395,31 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
       sourceContext: resolvePlaybackSourceContext(options)
         ?? (options?.recordSelectedTrack && index === playbackStartIndex ? { type: 'track', trackPath: entry.path } : null)
     }))
+    for (const item of contextItems) {
+      if (item.entry.path.startsWith('apple_music://') || item.entry.path.startsWith('am-')) {
+        hydrateAppleMusicTrackMetadata({
+          id: item.entry.path,
+          path: item.entry.path,
+          title: item.entry.snapshot.title,
+          artist: item.entry.snapshot.artist,
+          album: item.entry.snapshot.album,
+          duration: item.entry.snapshot.duration,
+          format: item.entry.snapshot.format || 'alac',
+          sourceType: 'apple_music'
+        })
+      } else if (item.entry.path.startsWith('youtube_music://') || item.entry.path.startsWith('ytm-')) {
+        hydrateYouTubeMusicTrackMetadata({
+          id: item.entry.path,
+          path: item.entry.path,
+          title: item.entry.snapshot.title,
+          artist: item.entry.snapshot.artist,
+          album: item.entry.snapshot.album,
+          duration: item.entry.snapshot.duration,
+          format: item.entry.snapshot.format || 'opus',
+          sourceType: 'youtube_music'
+        })
+      }
+    }
     activeContextHydrationItems = contextItems
     for (const path of hydrationPlan?.missingPaths ?? []) {
       pendingContextMetadataPaths.set(path, generation)
@@ -3135,6 +3628,31 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
     queueItems.splice(canonicalInsertionIndex, 0, ...items)
 
     set({ queueItems, baseUpcomingQueueIds, upcomingQueueIds })
+    for (const item of items) {
+      if (item.entry.path.startsWith('apple_music://') || item.entry.path.startsWith('am-')) {
+        hydrateAppleMusicTrackMetadata({
+          id: item.entry.path,
+          path: item.entry.path,
+          title: item.entry.snapshot.title,
+          artist: item.entry.snapshot.artist,
+          album: item.entry.snapshot.album,
+          duration: item.entry.snapshot.duration,
+          format: item.entry.snapshot.format || 'alac',
+          sourceType: 'apple_music'
+        })
+      } else if (item.entry.path.startsWith('youtube_music://') || item.entry.path.startsWith('ytm-')) {
+        hydrateYouTubeMusicTrackMetadata({
+          id: item.entry.path,
+          path: item.entry.path,
+          title: item.entry.snapshot.title,
+          artist: item.entry.snapshot.artist,
+          album: item.entry.snapshot.album,
+          duration: item.entry.snapshot.duration,
+          format: item.entry.snapshot.format || 'opus',
+          sourceType: 'youtube_music'
+        })
+      }
+    }
     clearBufferedNextTrack()
     schedulePreBufferNextTrack()
   }
@@ -3156,6 +3674,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
   return {
     // Initial state
     currentTrack: null,
+    selectedAudioQualityTier: null,
     currentTrackSource: 'standalone',
     playbackState: 'stopped',
     currentTime: 0,
@@ -3186,6 +3705,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
     queueContextLabel: null,
     shuffle: false,
     repeat: 'none',
+    infiniteRadioEnabled: true,
     playbackHistory: [],
 
     // Load a track
@@ -3203,8 +3723,44 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
       }
 
       finalizeRecentPlaySession()
+      const isAm = track.sourceType === 'apple_music' || track.path.startsWith('apple_music://') || track.path.startsWith('am-')
+      if (isAm) {
+        const cached = getCachedAppleMusicMetadata(track.path)
+        if (cached) {
+          track = {
+            ...track,
+            title: (track.title && !/^\d+$/.test(track.title) && track.title !== 'Apple Music Track') ? track.title : cached.title,
+            artist: (track.artist && track.artist !== 'Unknown Artist') ? track.artist : cached.artist,
+            album: track.album || cached.album || '',
+            duration: track.duration > 0 ? track.duration : (cached.duration || 0),
+            format: track.format || cached.format || 'alac',
+            bitDepth: track.bitDepth ?? cached.bitDepth,
+            sampleRate: track.sampleRate ?? cached.sampleRate,
+            channels: track.channels ?? cached.channels,
+            artworkData: track.artworkData || cached.thumbnailUrl,
+            sourceType: 'apple_music'
+          }
+        } else {
+          const cleanId = track.path.replace(/^apple_music:\/\/+/, '').replace(/^am-/, '').replace(/^\/+/, '').split('?')[0]
+          const isNumeric = Boolean(track.title && /^\d+$/.test(track.title))
+          if (!track.title || isNumeric || track.title === cleanId) {
+            track = {
+              ...track,
+              title: 'Apple Music Track',
+              artist: track.artist && track.artist !== 'Unknown Artist' ? track.artist : 'Apple Music',
+              format: track.format || 'alac',
+              sourceType: 'apple_music'
+            }
+          }
+        }
+        hydrateAppleMusicTrackMetadata(track)
+      } else if (track.sourceType === 'youtube_music' || track.path.startsWith('youtube_music://') || track.path.startsWith('ytm-')) {
+        track = mergeCachedYouTubeMusicMetadata(track)
+        hydrateYouTubeMusicTrackMetadata(track)
+      }
       set({
         currentTrack: track,
+        selectedAudioQualityTier: null,
         currentTrackSource: 'standalone',
         currentQueueItemId: null,
         playbackState: 'loading',
@@ -3270,6 +3826,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
             restoredPlaybackTime: null
           })
           hydrateAssociatedCurrentTrackMetadata(resolvedTrack)
+          hydrateAppleMusicTrackMetadata(resolvedTrack)
           pendingManualLoadCueTrack = resolvedTrack
           schedulePreBufferNextTrack()
           warmupUpcomingLoudness()
@@ -3330,6 +3887,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
           restoredPlaybackTime: null
         })
         hydrateAssociatedCurrentTrackMetadata(resolvedTrack)
+        hydrateAppleMusicTrackMetadata(resolvedTrack)
         if (usedFfmpegFallback) {
           showFfmpegFallbackNotice(resolvedTrack)
         }
@@ -3875,7 +4433,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
       if (blockLocalPlaybackInParallaxSinkMode()) return
       const seekIntentId = playbackIntentGeneration
 
-      // §21 Gapless sink handoff — a seek moves the current track's boundary, invalidating the
+      // §21 Gapless sink handoff - a seek moves the current track's boundary, invalidating the
       // pre-announced next stream's scheduled crossover. Withdraw it; this boundary falls back to the
       // Phase-1 sink follow.
       void useParallaxStore.getState().cancelHostNextStream()
@@ -4152,6 +4710,57 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
       const currentTrack = isRestorableTrack(snapshot.currentTrack)
         ? sessionTrackSnapshotToTrack(snapshot.currentTrack!)
         : null
+      const queueCurrentSnapshot = currentTrack
+        ? snapshot.queueItems.find((item) => item.entry.snapshot.path === currentTrack.path)
+          ?? snapshot.queueItems.find((item) => item.entry.path === currentTrack.path)
+          ?? null
+        : null
+      const queueCurrentTrack = queueCurrentSnapshot
+        ? sessionQueueItemToQueueItem(queueCurrentSnapshot).entry.snapshot
+        : null
+      const isPlaceholderText = (value: string | null | undefined, labels: string[]): boolean =>
+        !value || /^\d+$/.test(value) || labels.includes(value) || value.startsWith('apple_music://')
+      const preferQueueTitle = Boolean(
+        currentTrack && queueCurrentTrack &&
+        isPlaceholderText(currentTrack.title, ['Unknown Track', 'Apple Music Track']) &&
+        !isPlaceholderText(queueCurrentTrack.title, ['Unknown Track', 'Apple Music Track'])
+      )
+      const preferQueueArtist = Boolean(
+        currentTrack && queueCurrentTrack &&
+        isPlaceholderText(currentTrack.artist, ['Unknown Artist', 'YouTube Music']) &&
+        !isPlaceholderText(queueCurrentTrack.artist, ['Unknown Artist', 'YouTube Music'])
+      )
+      const preferQueueAlbum = Boolean(
+        currentTrack && queueCurrentTrack &&
+        isPlaceholderText(currentTrack.album, ['Unknown Album']) &&
+        !isPlaceholderText(queueCurrentTrack.album, ['Unknown Album'])
+      )
+      const preferQueueDuration = Boolean(
+        currentTrack && queueCurrentTrack &&
+        (!currentTrack.duration || currentTrack.duration <= 0) &&
+        queueCurrentTrack.duration > 0
+      )
+      const preferQueueFormat = Boolean(
+        currentTrack && queueCurrentTrack &&
+        isPlaceholderText(currentTrack.format, ['Unknown Format']) &&
+        !isPlaceholderText(queueCurrentTrack.format, ['Unknown Format'])
+      )
+      const restoredCurrentTrack: Track | null = currentTrack
+        ? {
+            ...currentTrack,
+            title: preferQueueTitle ? queueCurrentTrack!.title : currentTrack.title,
+            artist: preferQueueArtist ? queueCurrentTrack!.artist : currentTrack.artist,
+            album: preferQueueAlbum ? queueCurrentTrack!.album : currentTrack.album,
+            duration: preferQueueDuration ? queueCurrentTrack!.duration : currentTrack.duration,
+            format: preferQueueFormat ? queueCurrentTrack!.format : currentTrack.format,
+            bitDepth: currentTrack.bitDepth ?? queueCurrentTrack?.bitDepth,
+            sampleRate: currentTrack.sampleRate ?? queueCurrentTrack?.sampleRate,
+            channels: currentTrack.channels ?? queueCurrentTrack?.channels,
+            audioTraits: currentTrack.audioTraits ?? queueCurrentTrack?.audioTraits,
+            sourceType: currentTrack.sourceType ?? queueCurrentTrack?.sourceType,
+            artworkHash: currentTrack.artworkHash ?? queueCurrentTrack?.artworkHash
+          }
+        : null
 
       advanceNextQueueItemId([
         ...queueItems.map((item) => item.queueId),
@@ -4160,22 +4769,22 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
 
       clearBufferedNextTrack()
       set({
-        currentTrack,
-        currentTrackSource: currentTrack ? snapshot.currentTrackSource : 'standalone',
-        playbackState: currentTrack ? 'paused' : 'stopped',
-        currentTime: currentTrack ? snapshot.currentTime : 0,
-        duration: currentTrack ? resolvePositiveDuration(snapshot.duration, currentTrack.duration) : 0,
+        currentTrack: restoredCurrentTrack,
+        currentTrackSource: restoredCurrentTrack ? snapshot.currentTrackSource : 'standalone',
+        playbackState: restoredCurrentTrack ? 'paused' : 'stopped',
+        currentTime: restoredCurrentTrack ? snapshot.currentTime : 0,
+        duration: restoredCurrentTrack ? resolvePositiveDuration(snapshot.duration, restoredCurrentTrack.duration) : 0,
         waveformData: null,
-        waveformBufferedRatio: currentTrack?.sourceType && currentTrack.sourceType !== 'local' ? 0 : 1,
-        waveformAnalyzedRatio: currentTrack?.sourceType && currentTrack.sourceType !== 'local' ? 0 : 1,
+        waveformBufferedRatio: restoredCurrentTrack?.sourceType && restoredCurrentTrack.sourceType !== 'local' ? 0 : 1,
+        waveformAnalyzedRatio: restoredCurrentTrack?.sourceType && restoredCurrentTrack.sourceType !== 'local' ? 0 : 1,
         remoteLoadProgress: null,
         remoteBufferedSeconds: 0,
         remoteStreamSessionId: null,
         ffmpegFallbackNotice: null,
         outputDelayNotice: null,
         associatedOpenNotice: null,
-        restoredTrackNeedsLoad: Boolean(currentTrack),
-        restoredPlaybackTime: currentTrack ? snapshot.currentTime : null,
+        restoredTrackNeedsLoad: Boolean(restoredCurrentTrack),
+        restoredPlaybackTime: restoredCurrentTrack ? snapshot.currentTime : null,
         queueItems,
         baseUpcomingQueueIds,
         upcomingQueueIds,
@@ -4187,6 +4796,15 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
         repeat: snapshot.repeat,
         playbackHistory
       })
+
+      if (restoredCurrentTrack) {
+        hydrateAppleMusicTrackMetadata(restoredCurrentTrack)
+      }
+    },
+
+    hydrateTrackMetadata: (track) => {
+      hydrateAppleMusicTrackMetadata(track)
+      hydrateYouTubeMusicTrackMetadata(track)
     },
 
     resetListeningHistoryTracking: (status) => {
@@ -4274,9 +4892,17 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
       nextPlaybackIntentOverride = null
       const commandStartedAtMs = performance.now()
       const state = get()
-      const candidate = findNextPlayableCandidate(state, {
+      let candidate = findNextPlayableCandidate(state, {
         respectRepeatOne: playbackIntent === 'automatic'
       })
+      if (!candidate && state.infiniteRadioEnabled && state.currentTrack) {
+        const populated = await get().autoPopulateRadioQueue(state.currentTrack)
+        if (populated) {
+          candidate = findNextPlayableCandidate(get(), {
+            respectRepeatOne: false
+          })
+        }
+      }
       if (!candidate) return
       const playbackIntentId = beginPlaybackIntent()
       clearNonmatchingPrebufferForIntent(playbackIntentId, candidate.track.path)
@@ -4598,6 +5224,82 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
       schedulePreBufferNextTrack()
     },
 
+    setInfiniteRadioEnabled: (enabled: boolean) => {
+      set({ infiniteRadioEnabled: enabled })
+    },
+
+    autoPopulateRadioQueue: async (seedTrack?: Track | null): Promise<boolean> => {
+      if (isAutoPopulatingRadio) return false
+      isAutoPopulatingRadio = true
+      try {
+        const state = get()
+        const track = seedTrack || state.currentTrack
+        if (!track) return false
+
+        let videoId = ''
+        if (
+          track.sourceType === 'youtube_music' ||
+          track.path.startsWith('youtube_music://') ||
+          track.path.startsWith('ytm-') ||
+          track.path.includes('youtube.com') ||
+          track.path.includes('youtu.be')
+        ) {
+          videoId = track.path.replace(/^youtube_music:\/\/+/, '').replace(/^ytm-/, '').split('?')[0].split('&')[0]
+          const cleanMatch = videoId.match(/([a-zA-Z0-9_-]{11})/)
+          if (cleanMatch) videoId = cleanMatch[1]
+        }
+
+        if (!videoId) {
+          const query = `${track.artist} ${track.title}`.trim()
+          try {
+            const songs = await window.electronAPI.searchYouTubeMusic(query)
+            if (Array.isArray(songs) && songs.length > 0 && songs[0].videoId) {
+              videoId = songs[0].videoId
+            }
+          } catch {}
+        }
+
+        if (!videoId) return false
+
+        const radioTracks = await window.electronAPI.getYouTubeMusicRadio(videoId, track.title, track.artist)
+        if (!Array.isArray(radioTracks) || radioTracks.length === 0) return false
+
+        const newTracks: Track[] = radioTracks.map((rt: any) => ({
+          id: `youtube_music://${rt.videoId}`,
+          path: `youtube_music://${rt.videoId}`,
+          origin: 'associated-external' as const,
+          title: rt.title || 'Unknown Title',
+          artist: rt.artist || 'Unknown Artist',
+          album: rt.album || rt.title || '',
+          duration: rt.duration || 180,
+          format: 'opus',
+          bitrate: 256,
+          bitDepth: 16,
+          sampleRate: 48000,
+          channels: 2,
+          sourceType: 'youtube_music' as const,
+          artworkData: rt.thumbnailUrl || undefined
+        }))
+
+        get().enqueueTracks(newTracks, 'end', { contextLabel: 'Infinite Radio' })
+        return true
+      } catch {
+        return false
+      } finally {
+        isAutoPopulatingRadio = false
+      }
+    },
+
+    triggerRadioForCurrentTrack: async (seedTrack?: Track) => {
+      const state = get()
+      const targetTrack = seedTrack || state.currentTrack
+      if (!targetTrack) return
+      const populated = await get().autoPopulateRadioQueue(targetTrack)
+      if (populated && state.playbackState !== 'playing' && state.playbackState !== 'loading') {
+        await get().playNext()
+      }
+    },
+
     getResolvedUpcomingTracks: () => {
       return buildResolvedUpcomingEntries(get()).map((entry) => entry.track)
     },
@@ -4646,6 +5348,120 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
         origin: candidate.item.origin,
         track: candidate.track,
         index: candidate.index
+      }
+    },
+
+    setAudioQualityTier: async (tier) => {
+      set({ selectedAudioQualityTier: tier })
+
+      const audioSettings = useAudioSettingsStore.getState()
+
+      if (tier === 'hires-atmos' || tier === 'lossless-atmos' || tier === 'atmos') {
+        await audioSettings.setSpatialLayoutPreset('7.1.4')
+        await audioSettings.setSpatialMode('binaural')
+      } else {
+        await audioSettings.setSpatialMode('off')
+      }
+
+      const state = get()
+      const currentTrack = state.currentTrack
+      if (!currentTrack) return
+
+      const isAm = currentTrack.sourceType === 'apple_music' || currentTrack.path.startsWith('apple_music://') || currentTrack.path.startsWith('am-')
+      if (isAm) {
+        let nextFormat = 'alac'
+        let nextBitDepth = 24
+        let nextSampleRate = 48000
+        let nextChannels = 2
+        let nextCodec = 'alac'
+
+        if (tier === 'hires') {
+          nextFormat = 'alac'
+          nextBitDepth = 24
+          nextSampleRate = 192000
+          nextChannels = 2
+          nextCodec = 'alac'
+        } else if (tier === 'atmos') {
+          nextFormat = 'ec-3'
+          nextBitDepth = 24
+          nextSampleRate = 48000
+          nextChannels = 12
+          nextCodec = 'ec-3'
+        } else if (tier === 'hires-atmos') {
+          nextFormat = 'alac'
+          nextBitDepth = 24
+          nextSampleRate = 192000
+          nextChannels = 12
+          nextCodec = 'alac'
+        } else if (tier === 'lossless-atmos') {
+          nextFormat = 'alac'
+          nextBitDepth = 24
+          nextSampleRate = 48000
+          nextChannels = 12
+          nextCodec = 'alac'
+        } else if (tier === 'lossless') {
+          nextFormat = 'alac'
+          nextBitDepth = 24
+          nextSampleRate = 48000
+          nextChannels = 2
+          nextCodec = 'alac'
+        } else if (tier === 'normal') {
+          nextFormat = 'aac'
+          nextBitDepth = 16
+          nextSampleRate = 44100
+          nextChannels = 2
+          nextCodec = 'aac'
+        }
+
+        const isSpatial = tier === 'atmos' || tier === 'hires-atmos' || tier === 'lossless-atmos'
+        const updatedTrack: Track = {
+          ...currentTrack,
+          format: nextFormat,
+          bitDepth: nextBitDepth,
+          sampleRate: nextSampleRate,
+          channels: nextChannels,
+          codec: nextCodec,
+          isAtmosJoc: isSpatial
+        }
+
+        set({ currentTrack: updatedTrack, selectedAudioQualityTier: tier })
+
+        if (typeof window !== 'undefined' && typeof window.electronAPI?.appleMusicSelectStream === 'function') {
+          try {
+            await window.electronAPI.appleMusicSelectStream({
+              tier,
+              audioTraits: (currentTrack as any).audioTraits || ['lossless', 'hi-res-lossless', 'atmos'],
+              preferAtmos: isSpatial
+            })
+          } catch {}
+        }
+
+        if (typeof window !== 'undefined' && typeof window.electronAPI?.loadAudioFile === 'function') {
+          const wasPlaying = state.playbackState === 'playing'
+          const currentPos = audioEngine.currentTime > 0 ? audioEngine.currentTime : state.currentTime
+          if (state.playbackState === 'playing' || state.playbackState === 'paused') {
+            try {
+              await get()._loadAndPlayTrack(updatedTrack, {
+                manualStart: wasPlaying,
+                startTime: currentPos
+              })
+            } catch {
+              if (wasPlaying && get().playbackState !== 'playing') {
+                set({ playbackState: 'playing', currentTime: currentPos })
+              }
+            }
+          }
+        }
+      } else {
+        const isSpatial = tier === 'atmos' || tier === 'hires-atmos' || tier === 'lossless-atmos'
+        set({
+          selectedAudioQualityTier: tier,
+          currentTrack: {
+            ...currentTrack,
+            channels: isSpatial ? Math.max(currentTrack.channels || 2, 12) : 2,
+            isAtmosJoc: isSpatial
+          }
+        })
       }
     },
 
@@ -4718,8 +5534,55 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
       }
 
       finalizeRecentPlaySession()
+      const isAm = track.sourceType === 'apple_music' || track.path.startsWith('apple_music://') || track.path.startsWith('am-')
+      if (isAm) {
+        const cached = getCachedAppleMusicMetadata(track.path)
+        if (cached) {
+          track = {
+            ...track,
+            title: (track.title && !/^\d+$/.test(track.title) && track.title !== 'Apple Music Track') ? track.title : cached.title,
+            artist: (track.artist && track.artist !== 'Unknown Artist') ? track.artist : cached.artist,
+            album: track.album || cached.album || '',
+            duration: track.duration > 0 ? track.duration : (cached.duration || 0),
+            format: track.format || cached.format || 'alac',
+            bitDepth: track.bitDepth ?? cached.bitDepth,
+            sampleRate: track.sampleRate ?? cached.sampleRate,
+            channels: track.channels ?? cached.channels,
+            artworkData: track.artworkData || cached.thumbnailUrl,
+            sourceType: 'apple_music',
+            audioTraits: track.audioTraits ?? cached.audioTraits
+          }
+        } else {
+          const cleanId = track.path.replace(/^apple_music:\/\/+/, '').replace(/^am-/, '').replace(/^\/+/, '').split('?')[0]
+          const isNumeric = Boolean(track.title && /^\d+$/.test(track.title))
+          if (!track.title || isNumeric || track.title === cleanId) {
+            track = {
+              ...track,
+              title: 'Apple Music Track',
+              artist: track.artist && track.artist !== 'Unknown Artist' ? track.artist : 'Apple Music',
+              format: track.format || 'alac',
+              sourceType: 'apple_music'
+            }
+          }
+        }
+        hydrateAppleMusicTrackMetadata(track)
+        const currentTier = get().selectedAudioQualityTier || 'lossless'
+        if (typeof window !== 'undefined' && typeof window.electronAPI?.appleMusicSelectStream === 'function') {
+          try {
+            void window.electronAPI.appleMusicSelectStream({
+              tier: currentTier,
+              audioTraits: track.audioTraits || ['lossless', 'hi-res-lossless', 'atmos'],
+              preferAtmos: currentTier === 'atmos' || currentTier === 'hires-atmos' || currentTier === 'lossless-atmos'
+            })
+          } catch {}
+        }
+      } else if (track.sourceType === 'youtube_music' || track.path.startsWith('youtube_music://') || track.path.startsWith('ytm-')) {
+        track = mergeCachedYouTubeMusicMetadata(track)
+        hydrateYouTubeMusicTrackMetadata(track)
+      }
       set({
         currentTrack: track,
+        selectedAudioQualityTier: get().selectedAudioQualityTier,
         playbackState: 'loading',
         waveformData: null,
         waveformBufferedRatio: track.sourceType && track.sourceType !== 'local' ? 0 : 1,
@@ -4730,7 +5593,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
         loadingStatus: null,
         remoteBufferedSeconds: 0,
         remoteStreamSessionId: null,
-        currentTime: 0,
+        currentTime: startTime,
         duration: track.duration,
         restoredTrackNeedsLoad: false,
         restoredPlaybackTime: null
@@ -4768,6 +5631,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
             restoredPlaybackTime: null
           })
           hydrateAssociatedCurrentTrackMetadata(resolvedTrack)
+          hydrateAppleMusicTrackMetadata(resolvedTrack)
           await seekLoadedTrackBeforePlay(resolvedTrack, startTime)
           if (manualStart) {
             showOutputDelayNotice(resolvedTrack)
@@ -4826,7 +5690,10 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
         if (track.sourceType && track.sourceType !== 'local') {
           attemptBackend = 'remote'
           try {
-            const streamInfo = await audioEngine.loadRemoteStream(track, { replayGainDb })
+            const streamInfo = await audioEngine.loadRemoteStream(track, {
+              replayGainDb,
+              startTimeSeconds: startTime
+            })
             throwIfSupersededLoad(loadRequestId)
             const resolvedTrack: Track = {
               ...track,
@@ -4843,11 +5710,12 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
               loadingStatus: null,
               remoteBufferedSeconds: audioEngine.getRemoteBufferedSeconds(),
               remoteStreamSessionId: streamInfo.sessionId,
-              currentTime: 0,
+              currentTime: startTime,
               restoredTrackNeedsLoad: false,
               restoredPlaybackTime: null
             })
             hydrateAssociatedCurrentTrackMetadata(resolvedTrack)
+            hydrateAppleMusicTrackMetadata(resolvedTrack)
             if (manualStart) {
               showOutputDelayNotice(resolvedTrack)
             }
@@ -4962,6 +5830,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
               currentTime: 0
             })
             hydrateAssociatedCurrentTrackMetadata(resolvedTrack)
+            hydrateAppleMusicTrackMetadata(resolvedTrack)
             if (manualStart) {
               showOutputDelayNotice(resolvedTrack)
             }
@@ -5169,6 +6038,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
           restoredPlaybackTime: null
         })
         hydrateAssociatedCurrentTrackMetadata(resolvedTrack)
+        hydrateAppleMusicTrackMetadata(resolvedTrack)
         await seekLoadedTrackBeforePlay(resolvedTrack, startTime)
         if (usedFfmpegFallback) {
           showFfmpegFallbackNotice(resolvedTrack)
@@ -5510,7 +6380,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
               loudnessMs: engineTimings?.analysisMs ?? null
             })
             prebufferRetryAtLateTrackPath = null
-            // §21 Gapless sink handoff — the next track is decoded; pre-announce it to connected
+            // §21 Gapless sink handoff - the next track is decoded; pre-announce it to connected
             // sinks so they pre-buffer and cross the boundary gaplessly. No-op unless hosting with
             // sinks on a Standard-mode local track.
             void useParallaxStore.getState().publishHostNextStream(nextTrack)
@@ -5876,7 +6746,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
 
         // §21 Gapless sink handoff. Promote the pre-announced next stream so sinks cross the boundary
         // gaplessly. promoteHostNextStream falls back to the Phase-1 boundary start
-        // (startHostStreamForCurrentPlayback) when nothing was pre-announced — so sinks always follow.
+        // (startHostStreamForCurrentPlayback) when nothing was pre-announced - so sinks always follow.
         void useParallaxStore
           .getState()
           .promoteHostNextStream(nextTrack)
