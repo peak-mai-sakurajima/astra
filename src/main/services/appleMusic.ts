@@ -568,6 +568,7 @@ export class AppleMusicStreamService {
       [key: string]: any
     }
   }>()
+  private matchedVideoIdCache = new Map<string, string>()
 
   public hasFairPlayKeys(): boolean {
     return this.session.hasFairPlayKeys()
@@ -576,6 +577,11 @@ export class AppleMusicStreamService {
   public getCachedSongMetadata(songId: string) {
     const cleanId = songId.trim().replace(/^apple_music:\/\/+/, '').replace(/^am-/, '').replace(/^\/+/, '').split('?')[0]
     return this.songMetadataCache.get(cleanId) || null
+  }
+
+  public getCachedYouTubeVideoId(songId: string): string | null {
+    const cleanId = songId.trim().replace(/^apple_music:\/\/+/, '').replace(/^am-/, '').replace(/^\/+/, '').split('?')[0]
+    return this.matchedVideoIdCache.get(cleanId) || null
   }
 
   /**
@@ -698,14 +704,19 @@ export class AppleMusicStreamService {
   }
 
   /**
-   * Matches an Apple Music track against YouTube Music catalog
-   * and returns a playable Opus/AAC audio stream URL.
+   * Matches an Apple Music track against the YouTube Music catalog
+   * and returns the matched YouTube video ID.
    */
-  public async matchYouTubeAudio(
+  public async matchYouTubeVideoId(
     songId: string,
     metadata?: { title?: string; artist?: string } | null
   ): Promise<string | null> {
     const cleanId = songId.trim().replace(/^apple_music:\/\/+/, '').replace(/^am-/, '').replace(/^\/+/, '').split('?')[0]
+    if (!cleanId) return null
+
+    const cachedVideoId = this.matchedVideoIdCache.get(cleanId)
+    if (cachedVideoId) return cachedVideoId
+
     const cached = this.songMetadataCache.get(cleanId)
     const title = metadata?.title || cached?.title
     const artist = metadata?.artist || cached?.artist
@@ -726,6 +737,28 @@ export class AppleMusicStreamService {
 
     try {
       const videoId = await defaultYouTubeMusicService.searchYoutubeVideoId(query)
+      if (videoId) {
+        this.matchedVideoIdCache.set(cleanId, videoId)
+        return videoId
+      }
+    } catch {
+      // Fall through
+    }
+    return null
+  }
+
+  /**
+   * Matches an Apple Music track against YouTube Music catalog
+   * and returns a playable Opus/AAC audio stream URL.
+   */
+  public async matchYouTubeAudio(
+    songId: string,
+    metadata?: { title?: string; artist?: string } | null
+  ): Promise<string | null> {
+    const cleanId = songId.trim().replace(/^apple_music:\/\/+/, '').replace(/^am-/, '').replace(/^\/+/, '').split('?')[0]
+    const cached = this.songMetadataCache.get(cleanId)
+    try {
+      const videoId = await this.matchYouTubeVideoId(cleanId, metadata)
       if (videoId) {
         const streamUrl = await defaultYouTubeMusicService.resolveYoutubeAudioUrl(videoId)
         if (streamUrl) {

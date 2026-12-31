@@ -11067,6 +11067,18 @@ function getYouTubeMediaHeaders(): Record<string, string> {
   }
 }
 
+async function openYouTubeAudioResponse(
+  videoId: string,
+  signal?: AbortSignal
+): Promise<Response> {
+  const { stream, contentLength } = await defaultYouTubeMusicService.openAudioStream(videoId, { signal })
+  const headers: Record<string, string> = { 'Content-Type': 'audio/webm' }
+  if (contentLength !== null) {
+    headers['Content-Length'] = String(contentLength)
+  }
+  return new Response(stream, { status: 200, headers })
+}
+
 async function openRemoteStreamResponse(
   filePath: string,
   signal: AbortSignal
@@ -11078,17 +11090,44 @@ async function openRemoteStreamResponse(
     return fetchJellyfinRemoteStreamResponse(filePath, signal)
   }
   if (filePath.startsWith('apple_music://') || filePath.startsWith('am-')) {
-    const songId = filePath.replace(/^apple_music:\/\/+/, '').replace(/^am-/, '')
-    let streamUrl = await defaultAppleMusicStream.resolveStreamUrl(songId)
-    if (!streamUrl || (!defaultAppleMusicStream.hasFairPlayKeys() && streamUrl.includes('.m3u8'))) {
-      streamUrl = (await defaultAppleMusicStream.matchYouTubeAudio(songId)) || streamUrl
+    const songId = filePath.replace(/^apple_music:\/\/+/, '').replace(/^am-/, '').split('?')[0]
+    const hasFairPlayKeys = defaultAppleMusicStream.hasFairPlayKeys()
+    if (!hasFairPlayKeys) {
+      const ytVideoId = await defaultAppleMusicStream.matchYouTubeVideoId(songId)
+      if (ytVideoId) {
+        try {
+          const response = await openYouTubeAudioResponse(ytVideoId, signal)
+          return { response, sourceType: 'apple_music' }
+        } catch (ytError) {
+          console.warn(`Apple Music YouTube match stream failed for ${filePath}, falling back to preview:`, ytError)
+        }
+      }
+      const previewUrl = await defaultAppleMusicStream.lookupPreviewUrl(songId)
+      if (!previewUrl) {
+        throw new Error(`Failed to resolve Apple Music stream for ${filePath}`)
+      }
+      const res = await fetchNetworkAudioResponse(previewUrl, {
+        signal,
+        headers: { 'User-Agent': APPLE_MUSIC_WEB_UA }
+      })
+      return { response: res.response, sourceType: 'apple_music' }
     }
-    if (!streamUrl || (!defaultAppleMusicStream.hasFairPlayKeys() && streamUrl.includes('.m3u8'))) {
-      streamUrl = `https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview/${songId}.m4a`
+
+    let streamUrl = await defaultAppleMusicStream.resolveStreamUrl(songId)
+    if (!streamUrl) {
+      streamUrl = await defaultAppleMusicStream.lookupPreviewUrl(songId)
+    }
+    if (!streamUrl) {
+      throw new Error(`Failed to resolve Apple Music stream for ${filePath}`)
     }
 
     const isYouTubeAudio = streamUrl.includes('googlevideo.com') || streamUrl.includes('youtube') || streamUrl.includes('ytimg')
     if (isYouTubeAudio) {
+      const cachedYtId = defaultAppleMusicStream.getCachedYouTubeVideoId(songId)
+      if (cachedYtId) {
+        const response = await openYouTubeAudioResponse(cachedYtId, signal)
+        return { response, sourceType: 'apple_music' }
+      }
       const res = await fetchNetworkAudioResponse(streamUrl, {
         signal,
         rangeStart: 0,
@@ -11135,14 +11174,10 @@ async function openRemoteStreamResponse(
       }
 
       // Seamless fail-safe fallback: match against YouTube Music catalog
-      const matchedYtUrl = await defaultAppleMusicStream.matchYouTubeAudio(songId)
-      if (matchedYtUrl) {
-        res = await fetchNetworkAudioResponse(matchedYtUrl, {
-          signal,
-          rangeStart: 0,
-          headers: getYouTubeMediaHeaders()
-        })
-        return { response: res.response, sourceType: 'apple_music' }
+      const matchedYtId = await defaultAppleMusicStream.matchYouTubeVideoId(songId)
+      if (matchedYtId) {
+        const response = await openYouTubeAudioResponse(matchedYtId, signal)
+        return { response, sourceType: 'apple_music' }
       }
       throw streamError
     }
@@ -11158,34 +11193,8 @@ async function openRemoteStreamResponse(
     if (!videoId) {
       throw new Error(`Invalid YouTube video ID for ${filePath}`)
     }
-    let streamUrl = await defaultYouTubeMusicService.resolveYoutubeAudioUrl(videoId)
-    if (!streamUrl) {
-      throw new Error(`Failed to resolve YouTube audio stream URL for ${filePath}`)
-    }
-    let res: Awaited<ReturnType<typeof fetchNetworkAudioResponse>>
-    try {
-      res = await fetchNetworkAudioResponse(streamUrl, {
-        signal,
-        rangeStart: 0,
-        headers: getYouTubeMediaHeaders()
-      })
-    } catch (streamError: any) {
-      const is403 = streamError?.message?.includes('403') || streamError?.message?.includes('Forbidden')
-      if (is403) {
-        // Expired YouTube CDN stream URL: purge memory cache and re-resolve afresh
-        defaultYouTubeMusicService.clearCachedStream(videoId)
-        streamUrl = await defaultYouTubeMusicService.resolveYoutubeAudioUrl(videoId)
-        if (!streamUrl) throw streamError
-        res = await fetchNetworkAudioResponse(streamUrl, {
-          signal,
-          rangeStart: 0,
-          headers: getYouTubeMediaHeaders()
-        })
-      } else {
-        throw streamError
-      }
-    }
-    return { response: res.response, sourceType: 'youtube_music' }
+    const response = await openYouTubeAudioResponse(videoId, signal)
+    return { response, sourceType: 'youtube_music' }
   }
   const normalizedNetworkPath = filePath.startsWith('network://')
     ? filePath.replace(/^network:\/\/+/, '')
@@ -11277,6 +11286,8 @@ async function startProgressiveStreamSession(
   let totalBytes: number | null = null
   let ffmpegInputArgs: string[]
 
+  let ffmpegOutputSeekArgs: string[] = []
+
   if (sourceType === 'local') {
     totalBytes = null
     ffmpegInputArgs = [
@@ -11285,65 +11296,109 @@ async function startProgressiveStreamSession(
     ]
   } else if (sourceType === 'apple_music') {
     const songId = filePath.replace(/^apple_music:\/\/+/, '').replace(/^am-/, '').split('?')[0]
-    let streamUrl = await defaultAppleMusicStream.resolveStreamUrl(songId, targetVariant || undefined)
     const hasFairPlayKeys = defaultAppleMusicStream.hasFairPlayKeys()
-    if (!hasFairPlayKeys && (!streamUrl || streamUrl.includes('.m3u8'))) {
-      const ytUrl = await defaultAppleMusicStream.matchYouTubeAudio(songId)
-      if (ytUrl) streamUrl = ytUrl
-    }
-    if (!streamUrl || (!hasFairPlayKeys && streamUrl.includes('.m3u8'))) {
-      streamUrl = (await defaultAppleMusicStream.matchYouTubeAudio(songId)) || streamUrl
-    }
-    if (!streamUrl || (!hasFairPlayKeys && streamUrl.includes('.m3u8'))) {
-      streamUrl = await defaultAppleMusicStream.lookupPreviewUrl(songId)
-    }
-    if (!streamUrl) {
-      throw new Error(`Failed to resolve Apple Music stream for ${filePath}`)
-    }
+    if (!hasFairPlayKeys) {
+      const ytVideoId = await defaultAppleMusicStream.matchYouTubeVideoId(songId)
+      if (ytVideoId) {
+        try {
+          const ytStream = await defaultYouTubeMusicService.openAudioStream(ytVideoId, {
+            signal: abortController.signal
+          })
+          normalizedSampleRate = (Number.isFinite(outputSampleRate) && outputSampleRate > 0)
+            ? Math.max(8_000, Math.round(outputSampleRate))
+            : 48_000
+          normalizedChannels = 2
+          reader = ytStream.stream.getReader()
+          totalBytes = ytStream.contentLength
+          ffmpegInputArgs = ['-i', 'pipe:0']
+          ffmpegOutputSeekArgs = requestedStartTimeSeconds > 0 ? ['-ss', String(requestedStartTimeSeconds)] : []
+        } catch (ytError) {
+          console.warn(`Apple Music YouTube stream failed for ${filePath}, falling back to preview:`, ytError)
+          reader = null
+          ffmpegInputArgs = []
+        }
+      } else {
+        ffmpegInputArgs = []
+      }
 
-    const isYouTubeAudio = streamUrl.includes('googlevideo.com') || streamUrl.includes('youtube') || streamUrl.includes('ytimg')
-    if (isYouTubeAudio) {
-      normalizedSampleRate = (Number.isFinite(outputSampleRate) && outputSampleRate > 0)
-        ? Math.max(8_000, Math.round(outputSampleRate))
-        : 48_000
-      normalizedChannels = 2
-    }
-    let amHeaders = ''
-    let finalStreamUrl = streamUrl
-
-    if (isYouTubeAudio) {
-      const mediaHeaders = getYouTubeMediaHeaders()
-      amHeaders = Object.entries(mediaHeaders)
-        .map(([k, v]) => `${k}: ${v}`)
-        .concat([''])
-        .join('\r\n') + '\r\n'
+      if (!reader) {
+        const previewUrl = await defaultAppleMusicStream.lookupPreviewUrl(songId)
+        if (!previewUrl) {
+          throw new Error(`Failed to resolve Apple Music stream for ${filePath}`)
+        }
+        ffmpegInputArgs = [
+          ...(requestedStartTimeSeconds > 0 ? ['-ss', String(requestedStartTimeSeconds)] : []),
+          '-headers', `User-Agent: ${APPLE_MUSIC_WEB_UA}\r\n`,
+          '-i', previewUrl
+        ]
+        totalBytes = null
+      }
     } else {
-      finalStreamUrl = await defaultAppleMusicStream.resolveHlsVariantUrl(streamUrl, targetVariant)
-      const devToken = defaultAppleMusicSession.developerToken || (await defaultAppleMusicSession.fetchDeveloperToken())
-      amHeaders = [
-        `Authorization: Bearer ${devToken}`,
-        defaultAppleMusicSession.mediaUserToken ? `Music-User-Token: ${defaultAppleMusicSession.mediaUserToken}` : '',
-        'Origin: https://music.apple.com',
-        'Referer: https://music.apple.com/',
-        `User-Agent: ${APPLE_MUSIC_WEB_UA}`,
-        ''
-      ].filter(Boolean).join('\r\n') + '\r\n'
-    }
+      let streamUrl = await defaultAppleMusicStream.resolveStreamUrl(songId, targetVariant || undefined)
+      if (!streamUrl) {
+        streamUrl = await defaultAppleMusicStream.lookupPreviewUrl(songId)
+      }
+      if (!streamUrl) {
+        throw new Error(`Failed to resolve Apple Music stream for ${filePath}`)
+      }
 
-    // -allowed_extensions is an HLS demuxer option, not a global FFmpeg option.
-    // Supplying it for a direct googlevideo/WebM URL makes FFmpeg abort with
-    // "Option allowed_extensions not found" before opening the input.
-    const isHlsInput = /\.m3u8(?:[?#]|$)/i.test(finalStreamUrl)
-    ffmpegInputArgs = [
-      ...(requestedStartTimeSeconds > 0 ? ['-ss', String(requestedStartTimeSeconds)] : []),
-      ...(isHlsInput
-        ? ['-protocol_whitelist', 'file,http,https,tcp,tls,crypto,data', '-allowed_extensions', 'ALL']
-        : []),
-      ...(amHeaders ? ['-headers', amHeaders] : []),
-      '-i', finalStreamUrl
-    ]
-    reader = null
-    totalBytes = null
+      const isYouTubeAudio = streamUrl.includes('googlevideo.com') || streamUrl.includes('youtube') || streamUrl.includes('ytimg')
+      const cachedYtId = isYouTubeAudio ? defaultAppleMusicStream.getCachedYouTubeVideoId(songId) : null
+      if (cachedYtId) {
+        const ytStream = await defaultYouTubeMusicService.openAudioStream(cachedYtId, {
+          signal: abortController.signal
+        })
+        normalizedSampleRate = (Number.isFinite(outputSampleRate) && outputSampleRate > 0)
+          ? Math.max(8_000, Math.round(outputSampleRate))
+          : 48_000
+        normalizedChannels = 2
+        reader = ytStream.stream.getReader()
+        totalBytes = ytStream.contentLength
+        ffmpegInputArgs = ['-i', 'pipe:0']
+        ffmpegOutputSeekArgs = requestedStartTimeSeconds > 0 ? ['-ss', String(requestedStartTimeSeconds)] : []
+      } else {
+        let amHeaders = ''
+        let finalStreamUrl = streamUrl
+
+        if (isYouTubeAudio) {
+          normalizedSampleRate = (Number.isFinite(outputSampleRate) && outputSampleRate > 0)
+            ? Math.max(8_000, Math.round(outputSampleRate))
+            : 48_000
+          normalizedChannels = 2
+          const mediaHeaders = { ...getYouTubeMediaHeaders(), Range: 'bytes=0-' }
+          amHeaders = Object.entries(mediaHeaders)
+            .map(([k, v]) => `${k}: ${v}`)
+            .concat([''])
+            .join('\r\n') + '\r\n'
+        } else {
+          finalStreamUrl = await defaultAppleMusicStream.resolveHlsVariantUrl(streamUrl, targetVariant)
+          const devToken = defaultAppleMusicSession.developerToken || (await defaultAppleMusicSession.fetchDeveloperToken())
+          amHeaders = [
+            `Authorization: Bearer ${devToken}`,
+            defaultAppleMusicSession.mediaUserToken ? `Music-User-Token: ${defaultAppleMusicSession.mediaUserToken}` : '',
+            'Origin: https://music.apple.com',
+            'Referer: https://music.apple.com/',
+            `User-Agent: ${APPLE_MUSIC_WEB_UA}`,
+            ''
+          ].filter(Boolean).join('\r\n') + '\r\n'
+        }
+
+        // -allowed_extensions is an HLS demuxer option, not a global FFmpeg option.
+        // Supplying it for a direct googlevideo/WebM URL makes FFmpeg abort with
+        // "Option allowed_extensions not found" before opening the input.
+        const isHlsInput = /\.m3u8(?:[?#]|$)/i.test(finalStreamUrl)
+        ffmpegInputArgs = [
+          ...(requestedStartTimeSeconds > 0 ? ['-ss', String(requestedStartTimeSeconds)] : []),
+          ...(isHlsInput
+            ? ['-protocol_whitelist', 'file,http,https,tcp,tls,crypto,data', '-allowed_extensions', 'ALL']
+            : []),
+          ...(amHeaders ? ['-headers', amHeaders] : []),
+          '-i', finalStreamUrl
+        ]
+        reader = null
+        totalBytes = null
+      }
+    }
   } else {
     const { response } = await openRemoteStreamResponse(filePath, abortController.signal)
     reader = response.body?.getReader() ?? null
@@ -11355,6 +11410,7 @@ async function startProgressiveStreamSession(
     const parsedContentLength = contentLengthHeader ? Number.parseInt(contentLengthHeader, 10) : Number.NaN
     totalBytes = Number.isFinite(parsedContentLength) && parsedContentLength > 0 ? parsedContentLength : null
     ffmpegInputArgs = ['-i', 'pipe:0']
+    ffmpegOutputSeekArgs = requestedStartTimeSeconds > 0 ? ['-ss', String(requestedStartTimeSeconds)] : []
   }
   const ffmpeg = spawn(
     ffmpegPath,
@@ -11362,6 +11418,7 @@ async function startProgressiveStreamSession(
       '-v', 'error',
       '-nostdin',
       ...ffmpegInputArgs,
+      ...ffmpegOutputSeekArgs,
       '-map', '0:a:0',
       '-vn',
       '-acodec', 'pcm_f32le',
@@ -13716,20 +13773,49 @@ async function loadAudioFile(
 
     if (filePath.startsWith('apple_music://') || filePath.startsWith('am-')) {
       const songId = filePath.replace(/^apple_music:\/\/+/, '').replace(/^am-/, '').split('?')[0]
-      let streamUrl = await defaultAppleMusicStream.resolveStreamUrl(songId)
-      if (!streamUrl || (!defaultAppleMusicStream.hasFairPlayKeys() && streamUrl.includes('.m3u8'))) {
-        streamUrl = (await defaultAppleMusicStream.matchYouTubeAudio(songId)) || streamUrl
+      let arrayBuf: ArrayBuffer | null = null
+      if (!defaultAppleMusicStream.hasFairPlayKeys()) {
+        const ytVideoId = await defaultAppleMusicStream.matchYouTubeVideoId(songId)
+        if (ytVideoId) {
+          try {
+            const ytRes = await openYouTubeAudioResponse(ytVideoId)
+            arrayBuf = await ytRes.arrayBuffer()
+          } catch (ytError) {
+            console.warn(`Apple Music YouTube audio load failed for ${filePath}, falling back to preview:`, ytError)
+          }
+        }
+        if (!arrayBuf) {
+          const previewUrl = await defaultAppleMusicStream.lookupPreviewUrl(songId)
+          if (!previewUrl) {
+            throw new Error(`Failed to resolve Apple Music stream for ${filePath}`)
+          }
+          const res = await fetchNetworkAudioResponse(previewUrl, {
+            headers: { 'User-Agent': APPLE_MUSIC_WEB_UA }
+          })
+          arrayBuf = await res.response.arrayBuffer()
+        }
+      } else {
+        let streamUrl = await defaultAppleMusicStream.resolveStreamUrl(songId)
+        if (!streamUrl) {
+          streamUrl = await defaultAppleMusicStream.lookupPreviewUrl(songId)
+        }
+        if (!streamUrl) {
+          throw new Error(`Failed to resolve Apple Music stream for ${filePath}`)
+        }
+        const isYt = streamUrl.includes('googlevideo.com') || streamUrl.includes('youtube') || streamUrl.includes('ytimg')
+        if (isYt) {
+          const cachedYtId = defaultAppleMusicStream.getCachedYouTubeVideoId(songId)
+          if (cachedYtId) {
+            const ytRes = await openYouTubeAudioResponse(cachedYtId)
+            arrayBuf = await ytRes.arrayBuffer()
+          }
+        }
+        if (!arrayBuf) {
+          const headers = isYt ? getYouTubeMediaHeaders() : { 'User-Agent': APPLE_MUSIC_WEB_UA }
+          const res = await fetchNetworkAudioResponse(streamUrl, { headers, ...(isYt ? { rangeStart: 0 } : {}) })
+          arrayBuf = await res.response.arrayBuffer()
+        }
       }
-      if (!streamUrl || (!defaultAppleMusicStream.hasFairPlayKeys() && streamUrl.includes('.m3u8'))) {
-        streamUrl = await defaultAppleMusicStream.lookupPreviewUrl(songId)
-      }
-      if (!streamUrl) {
-        throw new Error(`Failed to resolve Apple Music stream for ${filePath}`)
-      }
-      const isYt = streamUrl.includes('googlevideo.com') || streamUrl.includes('youtube') || streamUrl.includes('ytimg')
-      const headers = isYt ? getYouTubeMediaHeaders() : { 'User-Agent': APPLE_MUSIC_WEB_UA }
-      const res = await fetchNetworkAudioResponse(streamUrl, { headers, ...(isYt ? { rangeStart: 0 } : {}) })
-      const arrayBuf = await res.response.arrayBuffer()
       const cached = defaultAppleMusicStream.getCachedSongMetadata(songId)
       const name = cached?.title ?? songId
       return {
@@ -13751,15 +13837,8 @@ async function loadAudioFile(
       if (!videoId) {
         throw new Error(`Invalid YouTube video ID for ${filePath}`)
       }
-      const streamUrl = await defaultYouTubeMusicService.resolveYoutubeAudioUrl(videoId)
-      if (!streamUrl) {
-        throw new Error(`Failed to resolve YouTube audio stream for ${filePath}`)
-      }
-      const res = await fetchNetworkAudioResponse(streamUrl, {
-        rangeStart: 0,
-        headers: getYouTubeMediaHeaders()
-      })
-      const arrayBuf = await res.response.arrayBuffer()
+      const ytRes = await openYouTubeAudioResponse(videoId)
+      const arrayBuf = await ytRes.arrayBuffer()
       return {
         path: filePath,
         name: videoId,

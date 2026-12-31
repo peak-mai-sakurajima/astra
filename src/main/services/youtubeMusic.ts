@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto'
+import { Readable } from 'node:stream'
 import { URL } from 'node:url'
 import { Ytdl, chooseFormat } from '@distube/ytdl-core'
 import type {
@@ -858,6 +859,140 @@ export class YouTubeMusicService {
     if (cleanId) {
       this.streamCache.delete(cleanId)
     }
+  }
+
+  /**
+   * Streams YouTube audio bytes using @distube/ytdl-core's chunked ranged delivery.
+   * This sends bounded &range= requests with the signing client's User-Agent and
+   * automatically resumes across fallback clients when GVS responds with HTTP 403.
+   */
+  public async openAudioStream(
+    videoId: string,
+    options: { signal?: AbortSignal; chunkSize?: number } = {}
+  ): Promise<{ stream: ReadableStream<Uint8Array>; contentLength: number | null }> {
+    const rawId = extractCleanVideoId(videoId)
+    if (!rawId) {
+      throw new Error(`Invalid YouTube video ID: ${videoId}`)
+    }
+
+    let resolvedId = rawId
+    if (!/^[a-zA-Z0-9_-]{11}$/.test(resolvedId)) {
+      const foundId = await this.searchYoutubeVideoId(resolvedId)
+      if (!foundId || !/^[a-zA-Z0-9_-]{11}$/.test(foundId)) {
+        throw new Error(`Could not find YouTube video for ${videoId}`)
+      }
+      resolvedId = foundId
+    }
+
+    const chunkSize = options.chunkSize ?? 512 * 1024
+    const ytdl = this.getYtdl()
+    const info = await ytdl.getInfo(resolvedId, { signal: options.signal })
+
+    const audioFormats = info.formats.filter((f) => f.hasAudio && !f.hasVideo)
+    const candidates: typeof audioFormats = []
+    const seenItags = new Set<number>()
+    try {
+      const preferred = chooseFormat(info.formats, { quality: 'highestaudio' })
+      if (preferred) {
+        candidates.push(preferred)
+        seenItags.add(preferred.itag)
+      }
+    } catch {
+      // Fall through to manual audio candidate ordering
+    }
+    const fallbackOrder = [140, 251, 250, 249, 139]
+    for (const itag of fallbackOrder) {
+      const match = audioFormats.find((f) => f.itag === itag && !seenItags.has(f.itag))
+      if (match) {
+        candidates.push(match)
+        seenItags.add(match.itag)
+      }
+    }
+    for (const fmt of audioFormats) {
+      if (!seenItags.has(fmt.itag)) {
+        candidates.push(fmt)
+        seenItags.add(fmt.itag)
+      }
+    }
+
+    if (candidates.length === 0) {
+      throw new Error(`No playable audio formats available for YouTube video ${resolvedId}`)
+    }
+
+    let lastError: unknown = null
+    for (const format of candidates) {
+      options.signal?.throwIfAborted()
+      let nodeStream: Readable | null = null
+      try {
+        nodeStream = ytdl.download(resolvedId, {
+          format,
+          chunkSize,
+          signal: options.signal
+        })
+        const iterator = nodeStream[Symbol.asyncIterator]()
+        const first = await iterator.next()
+        if (first.done || !first.value) {
+          nodeStream.destroy()
+          throw new Error(`Empty audio stream for itag ${format.itag}`)
+        }
+
+        const firstChunk = first.value instanceof Uint8Array
+          ? first.value
+          : new Uint8Array(first.value)
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(firstChunk)
+          },
+          async pull(controller) {
+            try {
+              const next = await iterator.next()
+              if (next.done) {
+                controller.close()
+                return
+              }
+              controller.enqueue(
+                next.value instanceof Uint8Array ? next.value : new Uint8Array(next.value)
+              )
+            } catch (error) {
+              controller.error(error)
+            }
+          },
+          cancel() {
+            try {
+              nodeStream?.destroy()
+            } catch {
+              // Ignore teardown errors
+            }
+            void iterator.return?.().catch(() => undefined)
+          }
+        })
+
+        const parsedLength = typeof format.contentLength === 'number' && Number.isFinite(format.contentLength) && format.contentLength > 0
+          ? format.contentLength
+          : null
+        if (format.url) {
+          this.streamCache.set(resolvedId, {
+            expiresAt: Date.now() + this.cacheTtlMs,
+            url: format.url
+          })
+        }
+        return { stream, contentLength: parsedLength }
+      } catch (error) {
+        lastError = error
+        try {
+          nodeStream?.destroy()
+        } catch {
+          // Ignore teardown errors
+        }
+        if (options.signal?.aborted) {
+          throw error
+        }
+      }
+    }
+
+    throw lastError instanceof Error
+      ? lastError
+      : new Error(`Failed to open YouTube audio stream for ${resolvedId}`)
   }
 
   public async searchYoutubeVideoId(query: string): Promise<string | null> {
