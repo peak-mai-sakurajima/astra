@@ -1684,6 +1684,8 @@ test('YouTubeMusicService preserves multiple nested shelves, handles params-only
     })
     assert.equal(persistedAfterFail, false)
     assert.equal(kept.homeFeed.shelves.length, 2)
+    assert.equal(kept.syncState.overallStatus, 'error')
+    assert.ok(kept.syncState.error)
     assert.equal(service.getSyncState().overallStatus, 'error')
 
     // 7. AbortError is not retried
@@ -1803,6 +1805,167 @@ test('YouTubeMusicService getHomeFeed groups comma-separated artists and strips 
     assert.equal(feed.shelves[0].items[0].album, undefined)
     assert.equal(feed.shelves[0].items[1].artist, 'Kewal Thakur')
     assert.equal(feed.shelves[0].items[1].album, undefined)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('YouTubeMusicService parses leading duration subtitles, inline bullets, multi-artist playlists, and radio bylines', async () => {
+  const service = new YouTubeMusicService()
+  const originalFetch = globalThis.fetch
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input)
+    const body = init?.body && typeof init.body === 'string' ? JSON.parse(init.body) : {}
+
+    if (url.includes('/browse') && body.browseId === 'FEmusic_home') {
+      return new Response(JSON.stringify({
+        contents: {
+          singleColumnBrowseResultsRenderer: {
+            tabs: [{
+              tabRenderer: {
+                content: {
+                  sectionListRenderer: {
+                    contents: [{
+                      musicCarouselShelfRenderer: {
+                        header: { musicCarouselShelfBasicHeaderRenderer: { title: { runs: [{ text: 'Music videos' }] } } },
+                        contents: [
+                          {
+                            musicTwoRowItemRenderer: {
+                              navigationEndpoint: { watchEndpoint: { videoId: 'durVid00001' } },
+                              title: { runs: [{ text: 'Purple Rain Ballad' }] },
+                              subtitle: { runs: [{ text: '6 min 30 sec' }, { text: ' • ' }, { text: 'Golden irish Memories' }] }
+                            }
+                          },
+                          {
+                            musicTwoRowItemRenderer: {
+                              navigationEndpoint: { watchEndpoint: { videoId: 'inlVid00002' } },
+                              title: { runs: [{ text: 'Inline Track' }] },
+                              subtitle: { runs: [{ text: 'Inline Artist • 1.2M monthly listeners' }] }
+                            }
+                          }
+                        ]
+                      }
+                    }]
+                  }
+                }
+              }
+            }]
+          }
+        }
+      }), { status: 200 })
+    }
+
+    if (url.includes('/browse') && body.browseId === 'VLPL_MULTI') {
+      return new Response(JSON.stringify({
+        contents: {
+          twoColumnBrowseResultsRenderer: {
+            secondaryContents: {
+              sectionListRenderer: {
+                contents: [{
+                  musicPlaylistShelfRenderer: {
+                    contents: [{
+                      musicResponsiveListItemRenderer: {
+                        playlistItemData: { videoId: 'plVid000001' },
+                        flexColumns: [
+                          { musicResponsiveListItemFlexColumnRenderer: { text: { runs: [{ text: 'Yeshanagula' }] } } },
+                          {
+                            musicResponsiveListItemFlexColumnRenderer: {
+                              text: {
+                                runs: [
+                                  { text: 'Anirudh Ravichander' },
+                                  { text: ', ' },
+                                  { text: 'Singer Prabha' },
+                                  { text: ' & ' },
+                                  { text: 'Kasarla Shyam' }
+                                ]
+                              }
+                            }
+                          },
+                          { musicResponsiveListItemFlexColumnRenderer: { text: { runs: [{ text: 'The Paradise' }] } } }
+                        ],
+                        fixedColumns: [
+                          { musicResponsiveListItemFixedColumnRenderer: { text: { runs: [{ text: '3:09' }] } } }
+                        ]
+                      }
+                    }]
+                  }
+                }]
+              }
+            }
+          }
+        }
+      }), { status: 200 })
+    }
+
+    if (url.includes('/next')) {
+      return new Response(JSON.stringify({
+        contents: {
+          singleColumnMusicWatchNextResultsRenderer: {
+            tabbedRenderer: {
+              watchNextTabbedResultsRenderer: {
+                tabs: [{
+                  tabRenderer: {
+                    content: {
+                      musicQueueRenderer: {
+                        content: {
+                          playlistPanelRenderer: {
+                            contents: [{
+                              playlistPanelVideoRenderer: {
+                                videoId: 'radVid00001',
+                                title: { runs: [{ text: 'Pachtaoge' }] },
+                                shortBylineText: { runs: [{ text: 'Arijit Singh' }, { text: ' & ' }, { text: 'B Praak' }] },
+                                longBylineText: {
+                                  runs: [
+                                    { text: 'Arijit Singh' },
+                                    { text: ' & ' },
+                                    { text: 'B Praak' },
+                                    { text: ' • ' },
+                                    { text: 'Jaani Ve' },
+                                    { text: ' • ' },
+                                    { text: '2019' }
+                                  ]
+                                },
+                                lengthText: { runs: [{ text: '3:47' }] }
+                              }
+                            }]
+                          }
+                        }
+                      }
+                    }
+                  }
+                }]
+              }
+            }
+          }
+        }
+      }), { status: 200 })
+    }
+
+    return new Response(JSON.stringify({ contents: {} }), { status: 200 })
+  }) as unknown as typeof fetch
+
+  ;(service as any).ytmusicInstance = { searchSongs: async () => [] }
+
+  try {
+    const feed = await service.getHomeFeed({ mood: 'All' })
+    assert.equal(feed.shelves[0].items[0].artist, 'Golden irish Memories')
+    assert.equal(feed.shelves[0].items[0].album, undefined)
+    assert.equal(feed.shelves[0].items[0].duration, 390)
+    assert.equal(feed.shelves[0].items[1].artist, 'Inline Artist')
+    assert.equal(feed.shelves[0].items[1].album, undefined)
+
+    const plSongs = await service.getPlaylistSongs('PL_MULTI')
+    assert.equal(plSongs.length, 1)
+    assert.equal(plSongs[0].artist, 'Anirudh Ravichander, Singer Prabha & Kasarla Shyam')
+    assert.equal(plSongs[0].album, 'The Paradise')
+    assert.equal(plSongs[0].duration, 189)
+
+    const radio = await service.getRadioTracks('seedVid0000')
+    assert.equal(radio.length, 1)
+    assert.equal(radio[0].artist, 'Arijit Singh & B Praak')
+    assert.equal(radio[0].album, 'Jaani Ve')
+    assert.equal(radio[0].duration, 227)
   } finally {
     globalThis.fetch = originalFetch
   }

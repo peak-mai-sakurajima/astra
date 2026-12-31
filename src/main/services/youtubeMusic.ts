@@ -126,29 +126,54 @@ function inferShelfLayout(title: string, items: YouTubeMusicFeedItem[]): YouTube
 }
 
 const SUBTITLE_SEPARATOR_RE = /^[\u2022\u00b7|]$|^-$/
-const SUBTITLE_STATS_RE = /^\d[\d.,]*\s*[kmb]?\s+(views?|plays?|subscribers?|listeners?|songs?|tracks?)$/i
+const SUBTITLE_INLINE_SEP_RE = /\s+[\u2022\u00b7|]\s+/
+const SUBTITLE_STATS_RE = /^\d[\d.,]*\s*[kmb]?\s+(?:views?|plays?|subscribers?|songs?|tracks?|(?:monthly\s+)?(?:listeners?|audience))$/i
+const SUBTITLE_DURATION_WORDS_RE = /^(?:(\d+)\s*(?:hr|hrs|hour|hours)\s*)?(?:(\d+)\s*(?:min|mins|minute|minutes)\s*)?(?:(\d+)\s*(?:sec|secs|second|seconds))?$/i
+const SUBTITLE_CLOCK_RE = /^\d{1,2}:\d{2}(?::\d{2})?$/
+
+function parseSubtitleDuration(raw: string): number | undefined {
+  const trimmed = raw.trim()
+  if (!trimmed) return undefined
+  if (SUBTITLE_CLOCK_RE.test(trimmed)) return parseDurationText(trimmed)
+  const m = SUBTITLE_DURATION_WORDS_RE.exec(trimmed)
+  if (!m || (!m[1] && !m[2] && !m[3])) return undefined
+  const total = Number(m[1] || 0) * 3600 + Number(m[2] || 0) * 60 + Number(m[3] || 0)
+  return total > 0 ? total : undefined
+}
+
+function isSubtitleDuration(raw: string): boolean {
+  return parseSubtitleDuration(raw) !== undefined
+}
 
 function splitSubtitleSegments(runs: any[]): string[] {
   const segments: string[] = []
   let current = ''
+  const flush = () => {
+    const finalized = current.trim()
+    if (finalized && !/^[,&]+$/.test(finalized)) {
+      segments.push(finalized)
+    }
+    current = ''
+  }
   for (const run of runs) {
     const raw = typeof run?.text === 'string' ? run.text : ''
     const trimmed = raw.trim()
     if (!trimmed) continue
     if (SUBTITLE_SEPARATOR_RE.test(trimmed)) {
-      const finalized = current.trim()
-      if (finalized && !/^[,&]+$/.test(finalized)) {
-        segments.push(finalized)
+      flush()
+      continue
+    }
+    if (SUBTITLE_INLINE_SEP_RE.test(raw)) {
+      const parts = raw.split(SUBTITLE_INLINE_SEP_RE)
+      for (let i = 0; i < parts.length; i++) {
+        if (i > 0) flush()
+        current += parts[i]
       }
-      current = ''
       continue
     }
     current += raw
   }
-  const finalized = current.trim()
-  if (finalized && !/^[,&]+$/.test(finalized)) {
-    segments.push(finalized)
-  }
+  flush()
   return segments
 }
 
@@ -235,8 +260,21 @@ function extractFeedItem(item: any): YouTubeMusicFeedItem | null {
     []
   const subtitleSegments = splitSubtitleSegments(subtitleRuns)
   let artistIdx = 0
-  if (subtitleSegments.length > 1 && TYPE_PREFIXES.has(subtitleSegments[0].toLowerCase())) {
-    artistIdx = 1
+  let subtitleDuration: number | undefined
+  while (artistIdx < subtitleSegments.length - 1) {
+    const seg = subtitleSegments[artistIdx]
+    const lower = seg.toLowerCase()
+    if (TYPE_PREFIXES.has(lower)) {
+      artistIdx++
+      continue
+    }
+    const parsedDur = parseSubtitleDuration(seg)
+    if (parsedDur !== undefined) {
+      if (subtitleDuration === undefined) subtitleDuration = parsedDur
+      artistIdx++
+      continue
+    }
+    break
   }
   const artist =
     subtitleSegments[artistIdx] ||
@@ -245,13 +283,15 @@ function extractFeedItem(item: any): YouTubeMusicFeedItem | null {
   const rawAlbumCandidate = subtitleSegments.length > artistIdx + 1 ? subtitleSegments[artistIdx + 1] : undefined
   const album =
     albumFromCol3 ||
-    (rawAlbumCandidate && !SUBTITLE_STATS_RE.test(rawAlbumCandidate) ? rawAlbumCandidate : undefined)
+    (rawAlbumCandidate && !SUBTITLE_STATS_RE.test(rawAlbumCandidate) && !isSubtitleDuration(rawAlbumCandidate)
+      ? rawAlbumCandidate
+      : undefined)
 
   const durationText =
     r.fixedColumns?.[0]?.musicResponsiveListItemFixedColumnRenderer?.text?.runs?.[0]?.text ||
     r.lengthText?.runs?.[0]?.text ||
     r.lengthText?.simpleText
-  const duration = parseDurationText(durationText)
+  const duration = parseDurationText(durationText) ?? subtitleDuration
 
   const badges = [...(Array.isArray(r.badges) ? r.badges : []), ...(Array.isArray(r.subtitleBadges) ? r.subtitleBadges : [])]
   const explicit = badges.some((b: any) => b?.musicInlineBadgeRenderer?.icon?.iconType === 'MUSIC_EXPLICIT_BADGE')
@@ -1089,17 +1129,36 @@ export class YouTubeMusicService {
           if (!cleanVid || cleanVid === cleanId) continue
 
           const title = r.title?.runs?.map((x: any) => x.text).join('') || r.title?.simpleText || 'Unknown Title'
-          const runs = r.shortBylineText?.runs || r.longBylineText?.runs || r.bylineText?.runs || []
-          const textRuns = runs
-            .map((x: any) => x.text)
-            .filter((t: string) => t && t.trim() !== '•' && t.trim() !== '·' && t.trim() !== '-')
+          const shortRuns = r.shortBylineText?.runs || []
+          const longRuns = r.longBylineText?.runs || []
+          const fallbackRuns = r.bylineText?.runs || []
+          const shortSegments = splitSubtitleSegments(shortRuns)
+          const longSegments = splitSubtitleSegments(longRuns)
+          const primarySegments = shortSegments.length > 0 ? shortSegments : (longSegments.length > 0 ? longSegments : splitSubtitleSegments(fallbackRuns))
 
           let artistIdx = 0
-          if (textRuns.length > 1 && TYPE_PREFIXES.has(textRuns[0]?.trim().toLowerCase())) {
-            artistIdx = 1
+          while (artistIdx < primarySegments.length - 1) {
+            const seg = primarySegments[artistIdx]
+            if (TYPE_PREFIXES.has(seg.toLowerCase()) || isSubtitleDuration(seg)) {
+              artistIdx++
+              continue
+            }
+            break
           }
-          const artist = textRuns[artistIdx] || runs[0]?.text || 'Unknown Artist'
-          const album = textRuns.length > artistIdx + 1 ? textRuns[artistIdx + 1] : (runs.length > 2 ? runs[2]?.text : undefined)
+          const artist = primarySegments[artistIdx] || 'Unknown Artist'
+
+          const albumSourceSegments = longSegments.length > shortSegments.length ? longSegments : primarySegments
+          let albumArtistIdx = 0
+          while (albumArtistIdx < albumSourceSegments.length - 1) {
+            const seg = albumSourceSegments[albumArtistIdx]
+            if (TYPE_PREFIXES.has(seg.toLowerCase()) || isSubtitleDuration(seg)) {
+              albumArtistIdx++
+              continue
+            }
+            break
+          }
+          const rawAlbum = albumSourceSegments.length > albumArtistIdx + 1 ? albumSourceSegments[albumArtistIdx + 1] : undefined
+          const album = rawAlbum && !SUBTITLE_STATS_RE.test(rawAlbum) && !isSubtitleDuration(rawAlbum) ? rawAlbum : undefined
           let thumb = r.thumbnail?.thumbnails?.slice(-1)[0]?.url || r.thumbnail?.musicThumbnailRenderer?.thumbnail?.thumbnails?.slice(-1)[0]?.url || ''
           if (thumb.startsWith('//')) {
             thumb = `https:${thumb}`
@@ -1199,19 +1258,40 @@ export class YouTubeMusicService {
             r.navigationEndpoint?.watchEndpoint?.videoId
           if (!videoId) continue
           const title =
-            r.flexColumns?.[0]?.musicResponsiveListItemFlexColumnRenderer?.text?.runs?.[0]?.text ||
+            r.flexColumns?.[0]?.musicResponsiveListItemFlexColumnRenderer?.text?.runs?.map((x: any) => x.text).join('') ||
             r.flexColumns?.[0]?.musicResponsiveListItemFlexColumnRenderer?.text?.simpleText ||
             'Unknown Title'
           const col1Runs = r.flexColumns?.[1]?.musicResponsiveListItemFlexColumnRenderer?.text?.runs || []
-          const artist = col1Runs[0]?.text || 'Unknown Artist'
-          const album = col1Runs.length > 2 ? col1Runs[2]?.text : undefined
+          const col1Segments = splitSubtitleSegments(col1Runs)
+          let artistIdx = 0
+          while (artistIdx < col1Segments.length - 1) {
+            const seg = col1Segments[artistIdx]
+            if (TYPE_PREFIXES.has(seg.toLowerCase()) || isSubtitleDuration(seg)) {
+              artistIdx++
+              continue
+            }
+            break
+          }
+          const artist = col1Segments[artistIdx] || 'Unknown Artist'
+          const col2Text =
+            r.flexColumns?.[2]?.musicResponsiveListItemFlexColumnRenderer?.text?.runs?.map((x: any) => x.text).join('').trim() ||
+            r.flexColumns?.[2]?.musicResponsiveListItemFlexColumnRenderer?.text?.simpleText?.trim() ||
+            undefined
+          const fallbackAlbum = col1Segments.length > artistIdx + 1 ? col1Segments[artistIdx + 1] : undefined
+          const rawAlbum = col2Text || fallbackAlbum
+          const album = rawAlbum && !SUBTITLE_STATS_RE.test(rawAlbum) && !isSubtitleDuration(rawAlbum) ? rawAlbum : undefined
+          const durationText =
+            r.fixedColumns?.[0]?.musicResponsiveListItemFixedColumnRenderer?.text?.runs?.map((x: any) => x.text).join('') ||
+            r.lengthText?.runs?.map((x: any) => x.text).join('') ||
+            r.lengthText?.simpleText
+          const duration = parseDurationText(durationText) ?? 180
           const thumb = r.thumbnail?.musicThumbnailRenderer?.thumbnail?.thumbnails?.slice(-1)[0]?.url || ''
           parsedSongs.push({
             videoId,
             title,
             artist,
             album: album || title,
-            duration: 180,
+            duration,
             thumbnailUrl: thumb
           })
         }
@@ -2016,7 +2096,10 @@ export class YouTubeMusicService {
             account,
             error: message
           }
-          return this.cachedFeedSnapshot!
+          return {
+            ...this.cachedFeedSnapshot!,
+            syncState: { ...this.syncState }
+          }
         }
 
         const finalHomeFeed: YouTubeMusicFeedResponse = {

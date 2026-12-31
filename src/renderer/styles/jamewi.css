@@ -23,12 +23,19 @@ body[data-window-mode='jamewi'] {
   display: flex;
   justify-content: center;
   align-items: flex-start;
-  padding-top: 10px;
+  margin-top: 10px;
+  padding-top: 0;
   pointer-events: auto;
 }
 
 .jamewi-hover-zone.is-minimized {
+  margin-top: 0;
   padding-top: 0;
+}
+
+.jamewi-hover-zone.is-lip-expanded {
+  margin-top: 0;
+  padding-top: 10px;
 }
 
 .jamewi-hover-zone.is-hidden {
@@ -84,7 +91,6 @@ body[data-window-mode='jamewi'] {
 }
 
 .jamewi-shell.is-minimized {
-  margin-top: 0;
   width: 108px;
   height: 14px;
   border-radius: 0 0 9px 9px;
@@ -364,7 +370,20 @@ body[data-window-mode='jamewi'] {
   color: #ffffff;
   pointer-events: none;
   white-space: nowrap;
-  clip-path: inset(0 var(--jamewi-sweep-right, 100%) 0 0);
+  mask-image: linear-gradient(
+    90deg,
+    #000 0%,
+    #000 calc(var(--jamewi-sweep-pct, 0%) - 10%),
+    transparent calc(var(--jamewi-sweep-pct, 0%) + 6%),
+    transparent 100%
+  );
+  -webkit-mask-image: linear-gradient(
+    90deg,
+    #000 0%,
+    #000 calc(var(--jamewi-sweep-pct, 0%) - 10%),
+    transparent calc(var(--jamewi-sweep-pct, 0%) + 6%),
+    transparent 100%
+  );
 }
 
 .jamewi-word-space {

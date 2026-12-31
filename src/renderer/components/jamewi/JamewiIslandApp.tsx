@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type WheelEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { EMPTY_JAMEWI_STATE, JAMEWI_GEOMETRY, JAMEWI_TIMING } from '../../../types/jamewi'
 import { mergeMiniPlayerSnapshots, type MiniPlayerSnapshot } from '../../../types/miniPlayer'
 import type { LyricsPopoutSnapshot } from '../../../types/lyricsPopout'
@@ -80,7 +80,7 @@ function renderCueText(cue: JamewiCue, posUs: number, animate: boolean, isFocuse
             ? '#ffffff'
             : 'rgba(248, 250, 252, 0.52)',
       textShadow: glowShadow,
-      ...(useSweep ? { '--jamewi-sweep-right': `${(100 - fillPct).toFixed(1)}%` } : {})
+      ...(useSweep ? { '--jamewi-sweep-pct': `${fillPct.toFixed(1)}%` } : {})
     } as CSSProperties
     parts.push({
       key: `w-${i}`,
@@ -128,6 +128,9 @@ export default function JamewiIslandApp() {
   const prevTrackKeyRef = useRef<string | null>(null)
   const browseResetTimerRef = useRef<number | null>(null)
   const suppressLipExpandUntilRef = useRef(0)
+  const hoverZoneRef = useRef<HTMLDivElement | null>(null)
+  const [reelEl, setReelEl] = useState<HTMLDivElement | null>(null)
+  const lyricsToggleHoldRef = useRef<{ x: number; y: number; until: number; timer: number | null } | null>(null)
   const demoTracks = useMemo(() => createJamewiDemoTracks(), [])
 
   const isDemo = state.prefs.demoMode && !snapshot?.currentTrack
@@ -155,6 +158,10 @@ export default function JamewiIslandApp() {
       if (browseResetTimerRef.current !== null) {
         window.clearTimeout(browseResetTimerRef.current)
         browseResetTimerRef.current = null
+      }
+      if (lyricsToggleHoldRef.current?.timer) {
+        window.clearTimeout(lyricsToggleHoldRef.current.timer)
+        lyricsToggleHoldRef.current = null
       }
       unsubState()
       unsubSnap()
@@ -286,42 +293,97 @@ export default function JamewiIslandApp() {
     }
   }, [api, hasMedia, minimizedLip])
 
+  const clearLyricsToggleHold = useCallback(() => {
+    if (lyricsToggleHoldRef.current?.timer) {
+      window.clearTimeout(lyricsToggleHoldRef.current.timer)
+    }
+    lyricsToggleHoldRef.current = null
+  }, [])
+
+  // If toggling LYRICS off shrinks the card beneath the cursor, keep it open until the pointer moves away
+  useEffect(() => {
+    const onMove = (event: PointerEvent) => {
+      const hold = lyricsToggleHoldRef.current
+      if (!hold) return
+      const zone = hoverZoneRef.current
+      if (zone) {
+        const r = zone.getBoundingClientRect()
+        if (event.clientX >= r.left && event.clientX <= r.right && event.clientY >= r.top && event.clientY <= r.bottom) {
+          clearLyricsToggleHold()
+          api.setInteractive(true)
+          return
+        }
+      }
+      if (Math.hypot(event.clientX - hold.x, event.clientY - hold.y) > 16) {
+        clearLyricsToggleHold()
+        setHovered(false)
+        if (expandedByLipHover) {
+          setExpandedByLipHover(false)
+          api.setMinimized(false)
+        }
+        api.setInteractive(false)
+      }
+    }
+    window.addEventListener('pointermove', onMove)
+    return () => window.removeEventListener('pointermove', onMove)
+  }, [api, clearLyricsToggleHold, expandedByLipHover])
+
   const handleEnter = useCallback(() => {
     if (!hasMedia && !minimizedLip) return
+    clearLyricsToggleHold()
     api.setInteractive(true)
     setHovered(true)
     if (state.minimized && Date.now() >= suppressLipExpandUntilRef.current) {
       setExpandedByLipHover(true)
     }
-  }, [api, hasMedia, minimizedLip, state.minimized])
+  }, [api, clearLyricsToggleHold, hasMedia, minimizedLip, state.minimized])
 
   const handleLeave = useCallback(() => {
     suppressLipExpandUntilRef.current = 0
+    const hold = lyricsToggleHoldRef.current
+    if (hold && Date.now() < hold.until) {
+      api.setInteractive(false)
+      return
+    }
+    clearLyricsToggleHold()
     setHovered(false)
     if (expandedByLipHover) {
       setExpandedByLipHover(false)
       api.setMinimized(false)
     }
     api.setInteractive(false)
-  }, [api, expandedByLipHover])
+  }, [api, clearLyricsToggleHold, expandedByLipHover])
 
-  const handleReelWheel = useCallback((event: WheelEvent<HTMLDivElement>) => {
-    if (!timeline || timeline.rows.length === 0) return
-    event.preventDefault()
-    const direction = event.deltaY > 0 ? 1 : -1
-    setBrowseRowOffset((prev) => {
-      const base = prev !== null ? prev : Math.max(0, activeRowIndex)
-      const next = Math.max(0, Math.min(timeline.rows.length - 1, base + direction))
-      if (next === activeRowIndex) return null
-      return next
-    })
-    if (browseResetTimerRef.current !== null) {
-      window.clearTimeout(browseResetTimerRef.current)
+  const timelineRef = useRef(timeline)
+  timelineRef.current = timeline
+  const activeRowIndexRef = useRef(activeRowIndex)
+  activeRowIndexRef.current = activeRowIndex
+
+  // Attach native non-passive wheel listener so preventDefault never emits Chromium passive-listener errors
+  useEffect(() => {
+    if (!reelEl) return
+    const onWheel = (event: globalThis.WheelEvent) => {
+      const currentTimeline = timelineRef.current
+      if (!currentTimeline || currentTimeline.rows.length === 0) return
+      event.preventDefault()
+      const direction = event.deltaY > 0 ? 1 : -1
+      const activeIdx = activeRowIndexRef.current
+      setBrowseRowOffset((prev) => {
+        const base = prev !== null ? prev : Math.max(0, activeIdx)
+        const next = Math.max(0, Math.min(currentTimeline.rows.length - 1, base + direction))
+        if (next === activeIdx) return null
+        return next
+      })
+      if (browseResetTimerRef.current !== null) {
+        window.clearTimeout(browseResetTimerRef.current)
+      }
+      browseResetTimerRef.current = window.setTimeout(() => {
+        setBrowseRowOffset(null)
+      }, 5000)
     }
-    browseResetTimerRef.current = window.setTimeout(() => {
-      setBrowseRowOffset(null)
-    }, 5000)
-  }, [activeRowIndex, timeline])
+    reelEl.addEventListener('wheel', onWheel, { passive: false })
+    return () => reelEl.removeEventListener('wheel', onWheel)
+  }, [reelEl])
 
   const handleSeek = useCallback((targetS: number) => {
     if (isDemo) {
@@ -399,7 +461,7 @@ export default function JamewiIslandApp() {
   const hoverZoneClasses = [
     'jamewi-hover-zone',
     !hasMedia && !minimizedLip ? 'is-hidden' : '',
-    minimizedLip ? 'is-minimized' : ''
+    minimizedLip ? 'is-minimized' : expandedByLipHover ? 'is-lip-expanded' : ''
   ].filter(Boolean).join(' ')
 
   const artNode = (variant: 'pill' | 'expanded') => (
@@ -415,6 +477,7 @@ export default function JamewiIslandApp() {
   return (
     <div className="jamewi-stage">
       <div
+        ref={hoverZoneRef}
         className={hoverZoneClasses}
         onPointerEnter={handleEnter}
         onPointerLeave={handleLeave}
@@ -517,8 +580,8 @@ export default function JamewiIslandApp() {
             {hasLyricsSection && timeline && (
               timeline.rows.length > 0 ? (
                 <div
+                  ref={setReelEl}
                   className="jamewi-reel"
-                  onWheel={handleReelWheel}
                   title="Scroll to browse lyrics, click a verse to seek"
                 >
                   <div
@@ -653,7 +716,32 @@ export default function JamewiIslandApp() {
                   className={`jamewi-badge-btn ${state.prefs.showLyrics ? 'is-active' : ''}`}
                   aria-pressed={state.prefs.showLyrics}
                   title={state.prefs.showLyrics ? 'Hide lyrics in Dynamic Island' : 'Show lyrics in Dynamic Island'}
-                  onClick={() => void api.setPrefs({ showLyrics: !state.prefs.showLyrics })}
+                  onClick={(e) => {
+                    const nextShow = !state.prefs.showLyrics
+                    if (!nextShow) {
+                      clearLyricsToggleHold()
+                      const timer = window.setTimeout(() => {
+                        lyricsToggleHoldRef.current = null
+                        const zone = hoverZoneRef.current
+                        if (zone) {
+                          const r = zone.getBoundingClientRect()
+                          if (e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom) {
+                            return
+                          }
+                        }
+                        setHovered(false)
+                        if (expandedByLipHover) {
+                          setExpandedByLipHover(false)
+                          api.setMinimized(false)
+                        }
+                        api.setInteractive(false)
+                      }, 2000)
+                      lyricsToggleHoldRef.current = { x: e.clientX, y: e.clientY, until: Date.now() + 550, timer }
+                    } else {
+                      clearLyricsToggleHold()
+                    }
+                    void api.setPrefs({ showLyrics: nextShow })
+                  }}
                 >
                   LYRICS
                 </button>
