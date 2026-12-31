@@ -1,4 +1,5 @@
-import { readFile, writeFile, rename } from 'fs/promises'
+import { mkdir, readFile, writeFile, rename } from 'fs/promises'
+import { dirname } from 'path'
 import { DEFAULT_JAMEWI_PREFS, type JamewiPrefs } from '../../types/jamewi.ts'
 
 export function normalizeJamewiPrefs(value: unknown): JamewiPrefs {
@@ -26,6 +27,7 @@ export async function loadJamewiPrefs(path: string): Promise<JamewiPrefs> {
 }
 
 export async function saveJamewiPrefs(path: string, prefs: JamewiPrefs): Promise<void> {
+  await mkdir(dirname(path), { recursive: true })
   await writeFile(`${path}.tmp`, JSON.stringify(normalizeJamewiPrefs(prefs), null, 2), 'utf8')
   await rename(`${path}.tmp`, path)
 }

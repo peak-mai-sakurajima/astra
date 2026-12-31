@@ -53,6 +53,7 @@ interface StreamingAccountsState {
 }
 
 let activeMatchAbort = false
+let ytmSessionEpoch = 0
 
 export function summarizeToken(token: string | null): string {
   if (!token) return 'None'
@@ -432,6 +433,7 @@ export const useStreamingAccountsStore = create<StreamingAccountsState>((set, ge
   },
 
   disconnectYouTubeMusic: async () => {
+    ytmSessionEpoch++
     localStorage.removeItem(YOUTUBE_MUSIC_AUTH_STORAGE_KEY)
 
     try {
@@ -465,8 +467,10 @@ export const useStreamingAccountsStore = create<StreamingAccountsState>((set, ge
 
   refreshYouTubeMusicSyncState: async () => {
     if (!window.electronAPI?.getYouTubeMusicSyncState) return
+    const startEpoch = ytmSessionEpoch
     try {
       const state = await window.electronAPI.getYouTubeMusicSyncState()
+      if (startEpoch !== ytmSessionEpoch || !get().youtubeMusicConnected) return
       if (state) {
         set({
           youtubeMusicSyncState: state,
@@ -480,6 +484,7 @@ export const useStreamingAccountsStore = create<StreamingAccountsState>((set, ge
     if (!window.electronAPI?.syncYouTubeMusicFeed) {
       return false
     }
+    const startEpoch = ytmSessionEpoch
     set((state) => ({
       youtubeMusicError: null,
       youtubeMusicSyncState: {
@@ -491,16 +496,22 @@ export const useStreamingAccountsStore = create<StreamingAccountsState>((set, ge
     }))
     try {
       const snapshot = await window.electronAPI.syncYouTubeMusicFeed({ force })
+      if (startEpoch !== ytmSessionEpoch || !get().youtubeMusicConnected) {
+        return false
+      }
       if (snapshot?.syncState) {
         set({
           youtubeMusicAccount: snapshot.account ?? snapshot.syncState.account ?? null,
           youtubeMusicSyncState: snapshot.syncState
         })
-        return true
+        return snapshot.syncState.overallStatus !== 'error'
       }
       await get().refreshYouTubeMusicSyncState()
       return true
     } catch (err: any) {
+      if (startEpoch !== ytmSessionEpoch || !get().youtubeMusicConnected) {
+        return false
+      }
       const message = err?.message || 'Failed to sync YouTube Music feed.'
       set((state) => ({
         youtubeMusicError: message,

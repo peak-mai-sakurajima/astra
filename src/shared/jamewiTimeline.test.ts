@@ -102,6 +102,7 @@ test('getJamewiPauseDotStates counts down across 3 dots and demo tracks build cl
 
   const demos = createJamewiDemoTracks()
   assert.equal(demos.length, 2)
+  assert.ok(demos[0].durationSeconds <= 30, 'Demo karaoke track should not idle for a long silent tail')
   const karaokeTimeline = buildJamewiTimeline(demos[0].syncedLines, { durationSeconds: demos[0].durationSeconds })
   assert.ok(karaokeTimeline)
   assert.ok(karaokeTimeline.rows.some((r) => r.kind === 'pause'))
@@ -109,4 +110,30 @@ test('getJamewiPauseDotStates counts down across 3 dots and demo tracks build cl
   assert.ok(plainTimeline)
   assert.equal(plainTimeline.cues.length, 0)
   assert.ok(plainTimeline.plainText && plainTimeline.plainText.includes('Fold the letter'))
+})
+
+test('getJamewiFocusCueIndex does not leave an active cue early during leadUs', () => {
+  const timeline = buildJamewiTimeline([
+    { timestampMs: 0, endTimestampMs: 5000, text: 'First active line' },
+    { timestampMs: 5000, endTimestampMs: 9000, text: 'Second back-to-back line' }
+  ])
+  assert.ok(timeline)
+  assert.equal(getJamewiFocusCueIndex(timeline, 4_850_000), 0)
+  assert.equal(getJamewiFocusCueIndex(timeline, 5_000_000), 1)
+})
+
+test('buildJamewiTimeline clears spans when a word token does not match line text', () => {
+  const timeline = buildJamewiTimeline([
+    {
+      timestampMs: 0,
+      endTimestampMs: 3000,
+      text: 'Hello world',
+      words: [
+        { timestampMs: 0, durationMs: 800, text: 'Missing' },
+        { timestampMs: 900, durationMs: 800, text: 'world' }
+      ]
+    }
+  ])
+  assert.ok(timeline)
+  assert.equal(timeline.cues[0].spans.length, 0)
 })

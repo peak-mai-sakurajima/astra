@@ -79,6 +79,7 @@ export function useLyricsPopoutBridge(): void {
   const latestStateRef = useRef<LyricsPopoutBridgeState | null>(null)
   const lastPublishedSnapshotRef = useRef<LyricsPopoutSnapshot | null>(null)
   const previousWindowOpenRef = useRef(false)
+  const previousJamewiOpenRef = useRef(false)
   const resyncTimerRef = useRef<number | null>(null)
 
   const lyricsQuery = useMemo(() => buildLyricsQuery(currentTrack), [
@@ -177,6 +178,7 @@ export function useLyricsPopoutBridge(): void {
 
   useEffect(() => {
     const nextSnapshot = buildLyricsPopoutSnapshot(bridgeState)
+    const jamewiJustOpened = jamewiIsOpen && !previousJamewiOpenRef.current
     const reason = getLyricsPopoutPublishReason({
       trigger: 'state-change',
       isWindowOpen: anyLyricsOverlayOpen,
@@ -187,12 +189,13 @@ export function useLyricsPopoutBridge(): void {
     })
 
     previousWindowOpenRef.current = anyLyricsOverlayOpen
+    previousJamewiOpenRef.current = jamewiIsOpen
 
-    if (reason === 'closed' || reason === 'not-needed') {
+    if (reason === 'closed' || (reason === 'not-needed' && !jamewiJustOpened)) {
       return
     }
 
-    if (lyricsPopoutIsOpen) {
+    if (lyricsPopoutIsOpen && reason !== 'not-needed') {
       window.electronAPI.lyricsPopout.publishSnapshot(nextSnapshot)
     }
     if (jamewiIsOpen && window.electronAPI.jamewi?.publishLyricsSnapshot) {

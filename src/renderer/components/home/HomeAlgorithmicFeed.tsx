@@ -27,6 +27,18 @@ const DEFAULT_MOOD_CHIPS = [
   'Sleep'
 ]
 
+function safeCssBackgroundUrl(rawUrl: string | null | undefined): string | null {
+  if (!rawUrl || typeof rawUrl !== 'string') return null
+  try {
+    const parsed = new URL(rawUrl.trim())
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null
+    const escaped = parsed.toString().replace(/\\/g, '\\\\').replace(/"/g, '\\"')
+    return `url("${escaped}")`
+  } catch {
+    return null
+  }
+}
+
 // Mood icon helper
 function getMoodIcon(mood: string) {
   const m = mood.toLowerCase()
@@ -217,6 +229,7 @@ export default function HomeAlgorithmicFeed() {
   const [playingVideoId, setPlayingVideoId] = useState<string | null>(null)
 
   const youtubeMusicConnected = useStreamingAccountsStore((s) => s.youtubeMusicConnected)
+  const youtubeMusicLastSyncedAt = useStreamingAccountsStore((s) => s.youtubeMusicSyncState.lastSyncedAt)
   const currentTrack = usePlayerStore((s) => s.currentTrack)
   const playbackState = usePlayerStore((s) => s.playbackState)
   const startPlaybackContext = usePlayerStore((s) => s.startPlaybackContext)
@@ -226,6 +239,8 @@ export default function HomeAlgorithmicFeed() {
 
   const feedRequestIdRef = useRef(0)
   const shelfRowRefs = useRef<Map<number, HTMLDivElement>>(new Map())
+  const chipsRef = useRef<YouTubeMusicFeedChip[]>([])
+  chipsRef.current = chips
 
   const mergeUniqueCategories = (incoming: string[]) => {
     const seen = new Set<string>()
@@ -299,7 +314,7 @@ export default function HomeAlgorithmicFeed() {
     try {
       const normalizedMood = mood && mood !== 'All' ? mood : undefined
       const matchedChip = normalizedMood
-        ? chips.find((chip) => chip.title.trim().toLowerCase() === normalizedMood.toLowerCase())
+        ? chipsRef.current.find((chip) => chip.title.trim().toLowerCase() === normalizedMood.toLowerCase())
         : undefined
       const params = matchedChip?.endpoint
         ? {
@@ -331,13 +346,15 @@ export default function HomeAlgorithmicFeed() {
       }
     } catch (err) {
       if (requestId !== feedRequestIdRef.current) return
+      setShelves([])
+      setContinuation(null)
       setError(err instanceof Error ? err.message : 'Could not fetch algorithmic recommendations.')
     } finally {
       if (requestId === feedRequestIdRef.current) {
         setIsLoading(false)
       }
     }
-  }, [chips])
+  }, [])
 
   const handleSyncFeed = useCallback(async (force = true) => {
     if (!window.electronAPI?.syncYouTubeMusicFeed) {
@@ -361,26 +378,62 @@ export default function HomeAlgorithmicFeed() {
   const handleLoadMore = useCallback(async () => {
     if (!continuation || isLoadingMore) return
     const currentToken = continuation
+    const requestId = feedRequestIdRef.current
     setIsLoadingMore(true)
     try {
       const data: YouTubeMusicFeedResponse = await window.electronAPI.getYouTubeMusicFeed({ continuation: currentToken })
+      if (requestId !== feedRequestIdRef.current) return
       if (data && Array.isArray(data.shelves) && data.shelves.length > 0) {
+        let addedCount = 0
         setShelves((prev) => {
           const seen = new Set(prev.map((s) => s.title.trim().toLowerCase()))
           const additions = data.shelves.filter((s) => !seen.has(s.title.trim().toLowerCase()))
+          addedCount = additions.length
           return [...prev, ...additions]
         })
-        const nextToken = data.continuation && data.continuation !== currentToken ? data.continuation : null
+        const nextToken =
+          addedCount > 0 && data.continuation && data.continuation !== currentToken
+            ? data.continuation
+            : null
         setContinuation(nextToken)
       } else {
         setContinuation(null)
       }
     } catch {
-      setContinuation(null)
+      if (requestId === feedRequestIdRef.current) {
+        setContinuation(null)
+      }
     } finally {
-      setIsLoadingMore(false)
+      if (requestId === feedRequestIdRef.current) {
+        setIsLoadingMore(false)
+      }
     }
   }, [continuation, isLoadingMore])
+
+  useEffect(() => {
+    if (!youtubeMusicConnected) {
+      setAccount(null)
+      setListenAgainShelf(null)
+      setPlaylistShelf(null)
+      setLikedShelf(null)
+      setHistoryShelf(null)
+    }
+  }, [youtubeMusicConnected])
+
+  useEffect(() => {
+    if (!youtubeMusicLastSyncedAt || selectedMood !== 'All') return
+    let active = true
+    void window.electronAPI.getYouTubeMusicCachedFeed?.()
+      .then((cached) => {
+        if (active && cached?.homeFeed?.shelves?.length > 0) {
+          applySyncSnapshot(cached)
+        }
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [applySyncSnapshot, selectedMood, youtubeMusicLastSyncedAt])
 
   useEffect(() => {
     let active = true
@@ -411,7 +464,7 @@ export default function HomeAlgorithmicFeed() {
     return () => {
       active = false
     }
-  }, [selectedMood, youtubeMusicConnected])
+  }, [applySyncSnapshot, handleSyncFeed, loadFeed, selectedMood, youtubeMusicConnected])
 
   useEffect(() => {
     return () => {
@@ -432,7 +485,7 @@ export default function HomeAlgorithmicFeed() {
       title: item.title,
       artist: item.artist,
       album: item.album || item.title,
-      duration: 180,
+      duration: typeof item.duration === 'number' && Number.isFinite(item.duration) && item.duration > 0 ? item.duration : 180,
       format: isAtmos ? 'atmos' : isHires ? 'hi-res-lossless' : isLossless ? 'flac' : 'opus',
       bitrate: isAtmos ? 768 : 256,
       bitDepth: isHires ? 24 : isAtmos ? 24 : 16,
@@ -460,13 +513,20 @@ export default function HomeAlgorithmicFeed() {
             thumbnailUrl: s.thumbnailUrl || item.thumbnailUrl
           }))
           await startPlaybackContext(tracks, 0, { contextLabel: item.title })
-          return
+        } else {
+          setError(`Could not load tracks for playlist "${item.title}".`)
         }
+        return
       }
       if (item.itemType === 'album' && item.browseId) {
-        const catalog = await window.electronAPI.searchYouTubeMusic(`${item.title} ${item.artist}`.trim())
-        if (Array.isArray(catalog) && catalog.length > 0) {
-          const tracks = catalog.map((s: any) => itemToTrack({
+        const albumSongs = window.electronAPI.getYouTubeMusicAlbum
+          ? await window.electronAPI.getYouTubeMusicAlbum(item.browseId)
+          : []
+        const resolved = Array.isArray(albumSongs) && albumSongs.length > 0
+          ? albumSongs
+          : await window.electronAPI.searchYouTubeMusic(`${item.title} ${item.artist}`.trim())
+        if (Array.isArray(resolved) && resolved.length > 0) {
+          const tracks = resolved.map((s: any) => itemToTrack({
             videoId: s.videoId,
             title: s.title,
             artist: s.artist,
@@ -475,16 +535,37 @@ export default function HomeAlgorithmicFeed() {
             thumbnailUrl: s.thumbnailUrl || item.thumbnailUrl
           }))
           await startPlaybackContext(tracks, 0, { contextLabel: item.title })
-          return
+        } else {
+          setError(`Could not load tracks for album "${item.title}".`)
         }
+        return
+      }
+      if (item.itemType === 'artist') {
+        const artistSongs = await window.electronAPI.searchYouTubeMusic(item.title.trim())
+        if (Array.isArray(artistSongs) && artistSongs.length > 0) {
+          const tracks = artistSongs.map((s: any) => itemToTrack({
+            videoId: s.videoId,
+            title: s.title,
+            artist: s.artist,
+            album: s.album || item.title,
+            duration: s.duration,
+            thumbnailUrl: s.thumbnailUrl || item.thumbnailUrl
+          }))
+          await startPlaybackContext(tracks, 0, { contextLabel: item.title })
+        } else {
+          setError(`Could not load tracks for artist "${item.title}".`)
+        }
+        return
       }
       const playableItems = shelf.items.filter((it) => it.itemType !== 'playlist' && it.itemType !== 'album' && it.itemType !== 'artist')
-      const sourceItems = playableItems.length > 0 ? playableItems : [item]
-      const allTracksInShelf = sourceItems.map(itemToTrack)
-      const startIndex = sourceItems.findIndex((it) => it.videoId === item.videoId)
+      if (playableItems.length === 0) return
+      const allTracksInShelf = playableItems.map(itemToTrack)
+      const startIndex = playableItems.findIndex((it) => it.videoId === item.videoId)
       await startPlaybackContext(allTracksInShelf, startIndex >= 0 ? startIndex : 0, {
         contextLabel: shelf.title
       })
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not start playback.')
     } finally {
       setPlayingVideoId(null)
     }
@@ -531,16 +612,18 @@ export default function HomeAlgorithmicFeed() {
       ]
     : shelves
 
+  const safeBackdropUrl = safeCssBackgroundUrl(backgroundUrl)
+
   return (
     <section className="home-algorithmic-feed" aria-label="Algorithmic Recommendations & Mixes" style={{ position: 'relative' }}>
-      {backgroundUrl && (
+      {safeBackdropUrl && (
         <div
           aria-hidden="true"
           style={{
             position: 'absolute',
             inset: '-16px -16px auto -16px',
             height: '220px',
-            backgroundImage: `linear-gradient(to bottom, rgba(10, 12, 18, 0.35), rgba(10, 12, 18, 0.92)), url(${backgroundUrl})`,
+            backgroundImage: `linear-gradient(to bottom, rgba(10, 12, 18, 0.35), rgba(10, 12, 18, 0.92)), ${safeBackdropUrl}`,
             backgroundSize: 'cover',
             backgroundPosition: 'center top',
             borderRadius: '14px',
@@ -663,6 +746,17 @@ export default function HomeAlgorithmicFeed() {
             <span className="home-feed-error-text">{error}</span>
             <button type="button" className="settings-btn settings-btn-primary" onClick={() => void loadFeed(selectedMood)}>
               Retry Connection
+            </button>
+          </div>
+        </div>
+      )}
+
+      {error && displayedShelves.length > 0 && (
+        <div className="home-feed-error" role="alert" style={{ position: 'relative', zIndex: 1, marginBottom: '12px' }}>
+          <div className="home-feed-error-info" style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', width: '100%' }}>
+            <span className="home-feed-error-text">{error}</span>
+            <button type="button" className="settings-btn" onClick={() => setError(null)}>
+              Dismiss
             </button>
           </div>
         </div>
@@ -825,30 +919,38 @@ export default function HomeAlgorithmicFeed() {
                       </div>
 
                       <div className="home-feed-card-footer" onClick={(e) => e.stopPropagation()}>
-                        <button
-                          type="button"
-                          className="home-feed-mini-action"
-                          onClick={() => void handleStartRadio(item)}
-                          title="Start infinite radio based on this track"
-                        >
-                          <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                            <circle cx="12" cy="12" r="2" />
-                            <path d="M16.24 7.76a6 6 0 0 1 0 8.49m-8.48-.01a6 6 0 0 1 0-8.49m11.31-2.82a10 10 0 0 1 0 14.14m-14.14 0a10 10 0 0 1 0-14.14" />
-                          </svg>
-                          <span>Radio</span>
-                        </button>
-                        <button
-                          type="button"
-                          className="home-feed-mini-action"
-                          onClick={() => handleQueueItem(item)}
-                          title="Add to queue"
-                        >
-                          <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                            <line x1="12" y1="5" x2="12" y2="19" />
-                            <line x1="5" y1="12" x2="19" y2="12" />
-                          </svg>
-                          <span>Queue</span>
-                        </button>
+                        {item.itemType !== 'playlist' && item.itemType !== 'album' && item.itemType !== 'artist' ? (
+                          <>
+                            <button
+                              type="button"
+                              className="home-feed-mini-action"
+                              onClick={() => void handleStartRadio(item)}
+                              title="Start infinite radio based on this track"
+                            >
+                              <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                                <circle cx="12" cy="12" r="2" />
+                                <path d="M16.24 7.76a6 6 0 0 1 0 8.49m-8.48-.01a6 6 0 0 1 0-8.49m11.31-2.82a10 10 0 0 1 0 14.14m-14.14 0a10 10 0 0 1 0-14.14" />
+                              </svg>
+                              <span>Radio</span>
+                            </button>
+                            <button
+                              type="button"
+                              className="home-feed-mini-action"
+                              onClick={() => handleQueueItem(item)}
+                              title="Add to queue"
+                            >
+                              <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                                <line x1="12" y1="5" x2="12" y2="19" />
+                                <line x1="5" y1="12" x2="19" y2="12" />
+                              </svg>
+                              <span>Queue</span>
+                            </button>
+                          </>
+                        ) : (
+                          <span style={{ fontSize: '10px', opacity: 0.6, textTransform: 'capitalize' }}>
+                            {item.itemType}
+                          </span>
+                        )}
                       </div>
                     </article>
                   )

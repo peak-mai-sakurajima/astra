@@ -251,8 +251,8 @@ function extractFeedItem(item: any): YouTubeMusicFeedItem | null {
   }
 }
 
-function parseShelfFromSection(sec: any): YouTubeMusicFeedShelf | null {
-  if (!sec || typeof sec !== 'object') return null
+function parseShelvesFromSection(sec: any): YouTubeMusicFeedShelf[] {
+  if (!sec || typeof sec !== 'object') return []
 
   const shelf =
     sec.musicCarouselShelfRenderer ||
@@ -261,12 +261,13 @@ function parseShelfFromSection(sec: any): YouTubeMusicFeedShelf | null {
     sec.gridRenderer
   if (!shelf) {
     if (Array.isArray(sec.itemSectionRenderer?.contents)) {
+      const nestedShelves: YouTubeMusicFeedShelf[] = []
       for (const inner of sec.itemSectionRenderer.contents) {
-        const nested = parseShelfFromSection(inner)
-        if (nested) return nested
+        nestedShelves.push(...parseShelvesFromSection(inner))
       }
+      return nestedShelves
     }
-    return null
+    return []
   }
 
   const title =
@@ -280,7 +281,7 @@ function parseShelfFromSection(sec: any): YouTubeMusicFeedShelf | null {
     shelf.title?.runs?.map((r: any) => r.text).join('') ||
     shelf.title?.simpleText ||
     ''
-  if (!title.trim()) return null
+  if (!title.trim()) return []
 
   const strapline =
     shelf.header?.musicCarouselShelfBasicHeaderRenderer?.strapline?.runs?.map((r: any) => r.text).join('') ||
@@ -316,16 +317,16 @@ function parseShelfFromSection(sec: any): YouTubeMusicFeedShelf | null {
     parsedItems.push(parsed)
   }
 
-  if (parsedItems.length === 0) return null
+  if (parsedItems.length === 0) return []
 
-  return {
+  return [{
     title: title.trim(),
     ...(strapline ? { strapline } : {}),
     ...(thumbnailUrl ? { thumbnailUrl } : {}),
     ...(endpoint ? { endpoint } : {}),
     layout: inferShelfLayout(title, parsedItems),
     items: parsedItems
-  }
+  }]
 }
 
 function parseChipsFromSectionList(sectionList: any): {
@@ -395,8 +396,7 @@ function parseHomeResponse(data: any): {
 
   const shelves: YouTubeMusicFeedShelf[] = []
   for (const sec of rawSections) {
-    const parsed = parseShelfFromSection(sec)
-    if (parsed) shelves.push(parsed)
+    shelves.push(...parseShelvesFromSection(sec))
   }
 
   const { chips, categories } = parseChipsFromSectionList(sectionList)
@@ -540,7 +540,7 @@ export class YouTubeMusicService {
     if (!snapshot || typeof snapshot !== 'object') return
     if (!snapshot.homeFeed || !Array.isArray(snapshot.homeFeed.shelves)) return
     this.cachedFeedSnapshot = snapshot
-    if (snapshot.account) {
+    if (this.connected && snapshot.account) {
       this.accountInfo = snapshot.account
       if (snapshot.account.dataSyncId) {
         this.setDataSyncId(snapshot.account.dataSyncId)
@@ -550,12 +550,12 @@ export class YouTubeMusicService {
       ...(snapshot.syncState || this.syncState),
       overallStatus: snapshot.syncState?.overallStatus === 'syncing' ? 'completed' : (snapshot.syncState?.overallStatus || 'completed'),
       authenticated: this.connected,
-      account: this.accountInfo ?? snapshot.account ?? null,
+      account: this.connected ? (this.accountInfo ?? snapshot.account ?? null) : null,
       lastSyncedAt: typeof snapshot.syncedAt === 'number' ? snapshot.syncedAt : (snapshot.syncState?.lastSyncedAt ?? null),
       shelvesCount: snapshot.homeFeed.shelves.length + (snapshot.listenAgain ? 1 : 0),
-      historyCount: Array.isArray(snapshot.history) ? snapshot.history.reduce((sum, sec) => sum + sec.songs.length, 0) : 0,
-      playlistsCount: Array.isArray(snapshot.accountPlaylists) ? snapshot.accountPlaylists.length : 0,
-      likedSongsCount: Array.isArray(snapshot.likedSongs) ? snapshot.likedSongs.length : 0,
+      historyCount: this.connected && Array.isArray(snapshot.history) ? snapshot.history.reduce((sum, sec) => sum + sec.songs.length, 0) : 0,
+      playlistsCount: this.connected && Array.isArray(snapshot.accountPlaylists) ? snapshot.accountPlaylists.length : 0,
+      likedSongsCount: this.connected && Array.isArray(snapshot.likedSongs) ? snapshot.likedSongs.length : 0,
       error: null
     }
   }
@@ -568,7 +568,7 @@ export class YouTubeMusicService {
     return {
       ...this.syncState,
       authenticated: this.connected,
-      account: this.accountInfo
+      account: this.connected ? this.accountInfo : null
     }
   }
 
@@ -625,7 +625,10 @@ export class YouTubeMusicService {
           continue
         }
         return resp
-      } catch (err) {
+      } catch (err: any) {
+        if (err?.name === 'AbortError' || err?.name === 'TimeoutError') {
+          throw err
+        }
         attempt++
         if (attempt >= maxAttempts) throw err
         const jitter = Math.floor(delayMs / 2 + Math.random() * (delayMs / 2 + 1))
@@ -1032,22 +1035,15 @@ export class YouTubeMusicService {
     const authHeaders = this.getAuthHeaders()
 
     try {
-      const resp = await fetch('https://music.youtube.com/youtubei/v1/next?alt=json', {
+      const resp = await this.fetchWithRetry('https://music.youtube.com/youtubei/v1/next?alt=json', {
         method: 'POST',
         headers: authHeaders,
         body: JSON.stringify({
           videoId: cleanId,
           isAudioOnly: true,
-          context: {
-            client: {
-              clientName: 'WEB_REMIX',
-              clientVersion: YTM_CLIENT_VERSION,
-              gl: 'US',
-              hl: 'en'
-            }
-          }
+          context: this.buildClientContext(true)
         })
-      })
+      }, { maxAttempts: 2 })
 
       if (resp.ok) {
         const data = await resp.json()
@@ -1153,21 +1149,14 @@ export class YouTubeMusicService {
     try {
       const browseId = cleanId.startsWith('VL') ? cleanId : `VL${cleanId}`
       const headers = this.getAuthHeaders()
-      const resp = await fetch('https://music.youtube.com/youtubei/v1/browse?alt=json', {
+      const resp = await this.fetchWithRetry('https://music.youtube.com/youtubei/v1/browse?alt=json', {
         method: 'POST',
         headers,
         body: JSON.stringify({
           browseId,
-          context: {
-            client: {
-              clientName: 'WEB_REMIX',
-              clientVersion: YTM_CLIENT_VERSION,
-              gl: 'US',
-              hl: 'en'
-            }
-          }
+          context: this.buildClientContext(true)
         })
-      })
+      }, { maxAttempts: 2 })
 
       if (resp.ok) {
         const data = await resp.json()
@@ -1224,6 +1213,69 @@ export class YouTubeMusicService {
     return parsedSongs
   }
 
+  public async getAlbumSongs(browseId: string): Promise<any[]> {
+    if (!browseId || typeof browseId !== 'string') return []
+    const cleanBrowseId = browseId.trim()
+    if (!cleanBrowseId) return []
+
+    try {
+      const resp = await this.fetchWithRetry(`${YTM_API_BASE}/browse?alt=json`, {
+        method: 'POST',
+        headers: this.getAuthHeaders(),
+        body: JSON.stringify({
+          browseId: cleanBrowseId,
+          context: this.buildClientContext(true)
+        })
+      }, { maxAttempts: 2 })
+
+      if (resp.ok) {
+        const data = await resp.json()
+        const header =
+          data?.header?.musicResponsiveHeaderRenderer ||
+          data?.header?.musicDetailHeaderRenderer ||
+          data?.contents?.twoColumnBrowseResultsRenderer?.tabs?.[0]?.tabRenderer?.content?.sectionListRenderer?.contents?.[0]?.musicResponsiveHeaderRenderer
+        const albumTitle =
+          header?.title?.runs?.map((r: any) => r.text).join('') ||
+          header?.title?.simpleText ||
+          ''
+        const albumArtist =
+          header?.straplineTextOne?.runs?.[0]?.text ||
+          header?.subtitle?.runs?.find((r: any) => r?.navigationEndpoint?.browseEndpoint)?.text ||
+          'Unknown Artist'
+        const albumThumb =
+          pickLargestThumbnail(header?.thumbnail?.musicThumbnailRenderer?.thumbnail?.thumbnails) ||
+          pickLargestThumbnail(header?.thumbnail?.croppedSquareThumbnailRenderer?.thumbnail?.thumbnails) ||
+          pickLargestThumbnail(data?.background?.musicThumbnailRenderer?.thumbnail?.thumbnails)
+
+        const sections = [
+          ...(data?.contents?.twoColumnBrowseResultsRenderer?.secondaryContents?.sectionListRenderer?.contents || []),
+          ...(data?.contents?.singleColumnBrowseResultsRenderer?.tabs?.[0]?.tabRenderer?.content?.sectionListRenderer?.contents || [])
+        ]
+        const shelf = sections.find((s: any) => s?.musicShelfRenderer || s?.musicPlaylistShelfRenderer)
+        const rawItems = shelf?.musicShelfRenderer?.contents || shelf?.musicPlaylistShelfRenderer?.contents || []
+        const songs: any[] = []
+        const seen = new Set<string>()
+        for (const entry of rawItems) {
+          const item = extractFeedItem(entry)
+          if (!item || item.itemType === 'album' || item.itemType === 'playlist' || item.itemType === 'artist') continue
+          if (seen.has(item.videoId)) continue
+          seen.add(item.videoId)
+          songs.push({
+            videoId: item.videoId,
+            title: item.title,
+            artist: item.artist === 'Unknown Artist' ? albumArtist : item.artist,
+            album: item.album || albumTitle,
+            duration: item.duration || 180,
+            thumbnailUrl: item.thumbnailUrl || albumThumb
+          })
+        }
+        return songs
+      }
+    } catch {}
+
+    return []
+  }
+
   private getCachedChipFeed(key: string): YouTubeMusicFeedResponse | null {
     const entry = this.chipCache.get(key)
     if (!entry) return null
@@ -1261,7 +1313,7 @@ export class YouTubeMusicService {
       }, { maxAttempts: 2 })
       if (!resp.ok) return null
       const raw = await resp.text()
-      const jsonText = raw.startsWith(')]}\'') ? raw.slice(5) : raw
+      const jsonText = raw.replace(/^\)\]\}'\r?\n?/, '')
       const parsed = JSON.parse(jsonText)
       const candidates = parsed?.[0]?.[2]
       if (!Array.isArray(candidates)) return null
@@ -1321,7 +1373,7 @@ export class YouTubeMusicService {
       }, { maxAttempts: 2 })
       if (!resp.ok) return []
       const raw = await resp.text()
-      const cleaned = raw.replace(/^\)\]\}'\n?/, '')
+      const cleaned = raw.replace(/^\)\]\}'\r?\n?/, '')
       const root = JSON.parse(cleaned)
       if (root?.code !== 'SUCCESS') return []
       const items =
@@ -1365,7 +1417,11 @@ export class YouTubeMusicService {
    * Background Ingestion: Queries /youtubei/v1/browse (FEmusic_home or chip endpoint/continuation)
    * using Convx HomeMapper parsing, LRU chip caching, and continuation loop protection.
    */
-  public async getHomeFeed(moodOrOptions?: string | YouTubeMusicFeedRequest): Promise<YouTubeMusicFeedResponse> {
+  public async getHomeFeed(
+    moodOrOptions?: string | YouTubeMusicFeedRequest,
+    internalOptions?: { allowSearchFallback?: boolean }
+  ): Promise<YouTubeMusicFeedResponse> {
+    const allowSearchFallback = internalOptions?.allowSearchFallback ?? true
     const request: YouTubeMusicFeedRequest = typeof moodOrOptions === 'string'
       ? { mood: moodOrOptions }
       : (moodOrOptions || {})
@@ -1431,9 +1487,10 @@ export class YouTubeMusicService {
       }
     }
 
-    // Direct chip endpoint request (browseId + params) with LRU cache
-    if (explicitBrowseId) {
-      const cacheKey = `${explicitBrowseId}|${explicitParams || ''}|${mood || ''}`
+    // Direct chip endpoint request (browseId + params, or params-only targeting FEmusic_home) with LRU cache
+    if (explicitBrowseId || explicitParams) {
+      const targetBrowseId = explicitBrowseId || 'FEmusic_home'
+      const cacheKey = `${targetBrowseId}|${explicitParams || ''}|${mood || ''}`
       if (!forceRefresh) {
         const cached = this.getCachedChipFeed(cacheKey)
         if (cached) {
@@ -1442,7 +1499,7 @@ export class YouTubeMusicService {
       }
       try {
         const payload: Record<string, any> = {
-          browseId: explicitBrowseId,
+          browseId: targetBrowseId,
           context: this.buildClientContext(true)
         }
         if (explicitParams) payload.params = explicitParams
@@ -1468,6 +1525,15 @@ export class YouTubeMusicService {
           return response
         }
       } catch {}
+      // Do not silently fall through to unfiltered FEmusic_home for an explicit chip/browse request
+      return {
+        shelves: [],
+        categories: [...DEFAULT_CATEGORIES],
+        chips: [],
+        continuation: null,
+        backgroundUrl: null,
+        syncedAt: Date.now()
+      }
     }
 
     let chipParams: string | undefined
@@ -1553,8 +1619,8 @@ export class YouTubeMusicService {
       }
     }
 
-    // 3. Fallback: if InnerTube returned no shelves, fallback to YTMusic search
-    if (shelves.length === 0) {
+    // 3. Fallback: if InnerTube returned no shelves, fallback to YTMusic search when allowed
+    if (shelves.length === 0 && allowSearchFallback) {
       try {
         const ytm = await this.getYtMusicApi()
         const query = mood && mood !== 'All' ? `${mood} music` : 'Top hits'
@@ -1811,6 +1877,7 @@ export class YouTubeMusicService {
     if (
       !options.force &&
       this.cachedFeedSnapshot &&
+      this.cachedFeedSnapshot.syncState?.authenticated === this.connected &&
       this.syncState.lastSyncedAt &&
       now - this.syncState.lastSyncedAt < AUTO_SYNC_COOLDOWN_MS
     ) {
@@ -1835,16 +1902,19 @@ export class YouTubeMusicService {
           await this.fetchVisitorData()
         }
 
-        let account: YouTubeMusicAccountInfo | null = this.accountInfo
+        let account: YouTubeMusicAccountInfo | null = this.connected ? this.accountInfo : null
         if (this.connected) {
           this.syncState.currentOperation = 'Syncing account profile'
-          const [infoRes] = await Promise.allSettled([
-            this.getAccountInfo(),
-            this.dataSyncId ? Promise.resolve([]) : this.getAccountChannels()
-          ])
-          if (infoRes.status === 'fulfilled' && infoRes.value) {
+          // Resolve dataSyncId before calling account_menu so Brand Accounts include onBehalfOfUser
+          if (!this.dataSyncId) {
+            try {
+              await this.getAccountChannels()
+            } catch {}
+          }
+          const info = await this.getAccountInfo()
+          if (info) {
             account = {
-              ...infoRes.value,
+              ...info,
               ...(this.dataSyncId ? { dataSyncId: this.dataSyncId } : {})
             }
             this.accountInfo = account
@@ -1856,7 +1926,7 @@ export class YouTubeMusicService {
 
         this.syncState.currentOperation = 'Syncing home feed and new releases'
         const [homeRes, newReleasesRes, exploreRes] = await Promise.allSettled([
-          this.getHomeFeed({ mood: 'All', forceRefresh: true }),
+          this.getHomeFeed({ mood: 'All', forceRefresh: true }, { allowSearchFallback: false }),
           this.fetchWithRetry(`${YTM_API_BASE}/browse?alt=json`, {
             method: 'POST',
             headers: this.getAuthHeaders(),
@@ -1906,6 +1976,24 @@ export class YouTubeMusicService {
         }
 
         const syncedAt = Date.now()
+        const totalMergedShelves = mergedShelves.length + (listenAgain ? 1 : 0)
+        const hasExistingFeed = Boolean(
+          this.cachedFeedSnapshot &&
+          (this.cachedFeedSnapshot.homeFeed.shelves.length > 0 || this.cachedFeedSnapshot.listenAgain)
+        )
+        if (totalMergedShelves === 0 && hasExistingFeed) {
+          const message = 'YouTube Music feed sync returned no shelves; keeping cached feed.'
+          this.syncState = {
+            ...this.syncState,
+            overallStatus: 'error',
+            currentOperation: '',
+            authenticated: this.connected,
+            account,
+            error: message
+          }
+          return this.cachedFeedSnapshot!
+        }
+
         const finalHomeFeed: YouTubeMusicFeedResponse = {
           ...homeFeed,
           shelves: mergedShelves,
@@ -1913,16 +2001,20 @@ export class YouTubeMusicService {
         }
         const historyCount = history.reduce((sum, sec) => sum + sec.songs.length, 0)
         const syncState: YouTubeMusicFeedSyncState = {
-          overallStatus: 'completed',
+          overallStatus: totalMergedShelves === 0 && homeRes.status === 'rejected' && newReleasesRes.status === 'rejected'
+            ? 'error'
+            : 'completed',
           currentOperation: '',
           lastSyncedAt: syncedAt,
           authenticated: this.connected,
           account,
-          shelvesCount: mergedShelves.length + (listenAgain ? 1 : 0),
+          shelvesCount: totalMergedShelves,
           historyCount,
           playlistsCount: accountPlaylists.length,
           likedSongsCount: likedSongs.length,
-          error: null
+          error: totalMergedShelves === 0 && homeRes.status === 'rejected' && newReleasesRes.status === 'rejected'
+            ? 'Could not fetch YouTube Music feed.'
+            : null
         }
 
         const snapshot: YouTubeMusicFeedSyncSnapshot = {
@@ -1937,13 +2029,15 @@ export class YouTubeMusicService {
           syncState
         }
 
-        this.cachedFeedSnapshot = snapshot
-        this.syncState = syncState
-        if (options.onPersist) {
-          try {
-            await options.onPersist(snapshot)
-          } catch {}
+        if (syncState.overallStatus === 'completed') {
+          this.cachedFeedSnapshot = snapshot
+          if (options.onPersist) {
+            try {
+              await options.onPersist(snapshot)
+            } catch {}
+          }
         }
+        this.syncState = syncState
         return snapshot
       } catch (err) {
         const message = err instanceof Error ? err.message : 'YouTube Music feed sync failed.'

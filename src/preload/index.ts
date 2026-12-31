@@ -1718,6 +1718,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('cloud-sync:ytm-search-catalog', query) as Promise<any>,
   getYouTubeMusicPlaylist: (playlistId: string) =>
     ipcRenderer.invoke('cloud-sync:get-ytm-playlist', playlistId) as Promise<any[]>,
+  getYouTubeMusicAlbum: (browseId: string) =>
+    ipcRenderer.invoke('cloud-sync:get-ytm-album', browseId) as Promise<any[]>,
   getYouTubeMusicRadio: (videoId: string, seedTitle?: string, seedArtist?: string) =>
     ipcRenderer.invoke('cloud-sync:ytm-radio', videoId, seedTitle, seedArtist) as Promise<any[]>,
   resolveYouTubeAudioUrl: (videoId: string) =>
@@ -2454,6 +2456,7 @@ declare global {
       searchYouTubeMusic: (query: string) => Promise<any[]>
       searchYouTubeMusicCatalog: (query: string) => Promise<{ songs: any[]; albums: any[]; artists: any[] }>
       getYouTubeMusicPlaylist: (playlistId: string) => Promise<any[]>
+      getYouTubeMusicAlbum: (browseId: string) => Promise<any[]>
       getYouTubeMusicRadio: (videoId: string, seedTitle?: string, seedArtist?: string) => Promise<any[]>
       resolveYouTubeAudioUrl: (videoId: string) => Promise<string | null>
       lookupYouTubeMusicSong: (videoId: string) => Promise<any>

@@ -126,7 +126,11 @@ export class JamewiController {
       return
     }
     if (this.window && !this.window.isDestroyed()) {
-      this.window.setAlwaysOnTop(this.prefs.alwaysOnTop, 'screen-saver')
+      if (this.prefs.alwaysOnTop) {
+        this.window.setAlwaysOnTop(true, 'screen-saver')
+      } else {
+        this.window.setAlwaysOnTop(false)
+      }
       this.positionWindow()
       this.publishState()
       return

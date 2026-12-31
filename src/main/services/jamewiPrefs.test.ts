@@ -31,6 +31,10 @@ test('loadJamewiPrefs and saveJamewiPrefs round-trip atomically', async () => {
     }
     await saveJamewiPrefs(filePath, saved)
     assert.deepEqual(await loadJamewiPrefs(filePath), saved)
+
+    const nestedPath = join(dir, 'nested', 'prefs', 'jamewi-island.json')
+    await saveJamewiPrefs(nestedPath, saved)
+    assert.deepEqual(await loadJamewiPrefs(nestedPath), saved)
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

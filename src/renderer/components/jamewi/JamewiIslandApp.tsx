@@ -65,14 +65,22 @@ function renderCueText(cue: JamewiCue, posUs: number, animate: boolean, isFocuse
     }
 
     const vis = getJamewiSpanVisual(span, posUs, animate && isFocused)
-    const lit = vis.progress > 0.02
+    const fillPct = Math.max(0, Math.min(100, vis.progress * 100))
+    const useSweep = isFocused && animate && fillPct > 0 && fillPct < 100
     const wordStyle: CSSProperties = {
       transform: animate && isFocused ? `translateY(${-vis.liftPx.toFixed(2)}px) scale(${vis.scale.toFixed(3)})` : undefined,
-      color: isFocused
-        ? lit
-          ? '#ffffff'
-          : 'rgba(248, 250, 252, 0.52)'
-        : 'rgba(248, 250, 252, 0.45)',
+      color: !isFocused
+        ? 'rgba(248, 250, 252, 0.45)'
+        : useSweep
+          ? 'transparent'
+          : fillPct >= 100 || (fillPct > 0 && !animate)
+            ? '#ffffff'
+            : 'rgba(248, 250, 252, 0.52)',
+      backgroundImage: useSweep
+        ? `linear-gradient(90deg, #ffffff 0%, #ffffff ${fillPct.toFixed(1)}%, rgba(248, 250, 252, 0.52) ${fillPct.toFixed(1)}%, rgba(248, 250, 252, 0.52) 100%)`
+        : undefined,
+      WebkitBackgroundClip: useSweep ? 'text' : undefined,
+      backgroundClip: useSweep ? 'text' : undefined,
       textShadow: vis.glow > 0.05
         ? `0 0 ${(vis.glow * 12).toFixed(1)}px rgba(255, 255, 255, ${(vis.glow * 0.55).toFixed(2)})`
         : undefined
@@ -118,7 +126,7 @@ export default function JamewiIslandApp() {
 
   const prevTrackKeyRef = useRef<string | null>(null)
   const browseResetTimerRef = useRef<number | null>(null)
-  const suppressLipExpandRef = useRef(false)
+  const suppressLipExpandUntilRef = useRef(0)
   const demoTracks = useMemo(() => createJamewiDemoTracks(), [])
 
   const isDemo = state.prefs.demoMode && !snapshot?.currentTrack
@@ -143,6 +151,10 @@ export default function JamewiIslandApp() {
 
     return () => {
       active = false
+      if (browseResetTimerRef.current !== null) {
+        window.clearTimeout(browseResetTimerRef.current)
+        browseResetTimerRef.current = null
+      }
       unsubState()
       unsubSnap()
       unsubLyrics()
@@ -257,19 +269,33 @@ export default function JamewiIslandApp() {
   useEffect(() => {
     if (!expanded) {
       setBrowseRowOffset(null)
+      if (browseResetTimerRef.current !== null) {
+        window.clearTimeout(browseResetTimerRef.current)
+        browseResetTimerRef.current = null
+      }
     }
   }, [expanded])
 
+  // Ensure hidden overlay never leaves the transparent window capturing clicks
+  useEffect(() => {
+    if (!hasMedia && !minimizedLip) {
+      setHovered(false)
+      setExpandedByLipHover(false)
+      api.setInteractive(false)
+    }
+  }, [api, hasMedia, minimizedLip])
+
   const handleEnter = useCallback(() => {
+    if (!hasMedia && !minimizedLip) return
     api.setInteractive(true)
     setHovered(true)
-    if (state.minimized && !suppressLipExpandRef.current) {
+    if (state.minimized && Date.now() >= suppressLipExpandUntilRef.current) {
       setExpandedByLipHover(true)
     }
-  }, [api, state.minimized])
+  }, [api, hasMedia, minimizedLip, state.minimized])
 
   const handleLeave = useCallback(() => {
-    suppressLipExpandRef.current = false
+    suppressLipExpandUntilRef.current = 0
     setHovered(false)
     if (expandedByLipHover) {
       setExpandedByLipHover(false)
@@ -466,9 +492,10 @@ export default function JamewiIslandApp() {
                   title="Minimize to top edge"
                   aria-label="Minimize to top edge"
                   onClick={() => {
-                    suppressLipExpandRef.current = true
+                    suppressLipExpandUntilRef.current = Date.now() + 600
                     setExpandedByLipHover(false)
                     setHovered(false)
+                    api.setInteractive(false)
                     api.setMinimized(true)
                   }}
                 >
@@ -533,6 +560,10 @@ export default function JamewiIslandApp() {
                             fontSize: `${fontSize.toFixed(1)}px`
                           }}
                           onClick={() => {
+                            if (browseResetTimerRef.current !== null) {
+                              window.clearTimeout(browseResetTimerRef.current)
+                              browseResetTimerRef.current = null
+                            }
                             setBrowseRowOffset(null)
                             handleSeek(cue.startUs / 1_000_000)
                           }}
@@ -606,11 +637,12 @@ export default function JamewiIslandApp() {
               >
                 <Icon name="next" />
               </button>
-              {state.prefs.showLyrics && (
+              {hasMedia && (
                 <button
                   type="button"
-                  className="jamewi-badge-btn"
-                  title="Toggle lyrics in Dynamic Island"
+                  className={`jamewi-badge-btn ${state.prefs.showLyrics ? 'is-active' : ''}`}
+                  aria-pressed={state.prefs.showLyrics}
+                  title={state.prefs.showLyrics ? 'Hide lyrics in Dynamic Island' : 'Show lyrics in Dynamic Island'}
                   onClick={() => void api.setPrefs({ showLyrics: !state.prefs.showLyrics })}
                 >
                   LYRICS

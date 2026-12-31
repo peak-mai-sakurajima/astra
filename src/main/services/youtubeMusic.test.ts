@@ -1448,7 +1448,250 @@ test('YouTubeMusicService syncFeed merges new releases, fetches account/history/
     // Hydrate restores persisted snapshot cleanly
     service.hydrateFeedCache(savedSnapshot)
     assert.equal(service.getCachedFeed()?.account?.name, 'Astra Listener')
+    assert.equal(service.getSyncState().playlistsCount, 0, 'Disconnected hydrate must not leak account library counts')
+    assert.equal(service.getSyncState().account, null, 'Disconnected hydrate must not leak stale account info')
+    assert.equal(service.dataSyncId, null, 'Disconnected hydrate must not restore stale dataSyncId')
+
+    service.authenticateWithSessionCookie('test_sapisid_sync')
+    service.hydrateFeedCache(savedSnapshot)
+    assert.equal(service.getCachedFeed()?.account?.name, 'Astra Listener')
     assert.equal(service.getSyncState().playlistsCount, 1)
+    assert.equal(service.dataSyncId, 'SYNC_USER_99')
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('YouTubeMusicService preserves multiple nested shelves, handles params-only/failed chips, orders dataSyncId before account_menu, preserves cache on empty sync, skips AbortError retry, and parses albums', async () => {
+  const service = new YouTubeMusicService()
+  service.authenticateWithSessionCookie('test_sapisid_regression')
+  const originalFetch = globalThis.fetch
+  const callOrder: string[] = []
+  let accountMenuUser: string | undefined
+  let failSyncFeeds = false
+  let abortCalls = 0
+  let browseCalls = 0
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input)
+    const body = init?.body && typeof init.body === 'string' ? JSON.parse(init.body) : {}
+
+    if (url.includes('/sw.js_data')) {
+      return new Response(")]}'\r\n[[null,null,[\"CgsCRLFVISITOR\"]]]", { status: 200 })
+    }
+    if (url.includes('/getAccountSwitcherEndpoint')) {
+      callOrder.push('channels')
+      return new Response(")]}'\r\n" + JSON.stringify({
+        code: 'SUCCESS',
+        data: {
+          contents: [{
+            accountSectionListRenderer: {
+              contents: [{
+                accountItemSectionRenderer: {
+                  contents: [{
+                    accountItem: {
+                      accountName: { simpleText: 'Brand Channel' },
+                      serviceEndpoint: {
+                        selectActiveIdentityEndpoint: {
+                          supportedTokens: [{ datasyncIdToken: { datasyncIdToken: 'BRAND_SYNC_42||ALT' } }]
+                        }
+                      }
+                    }
+                  }]
+                }
+              }]
+            }
+          }]
+        }
+      }), { status: 200 })
+    }
+    if (url.includes('/account/account_menu')) {
+      callOrder.push('account_menu')
+      accountMenuUser = body?.context?.user?.onBehalfOfUser
+      return new Response(JSON.stringify({
+        actions: [{
+          openPopupAction: {
+            popup: {
+              multiPageMenuRenderer: {
+                header: {
+                  activeAccountHeaderRenderer: {
+                    accountName: { simpleText: 'Brand Channel' }
+                  }
+                }
+              }
+            }
+          }
+        }]
+      }), { status: 200 })
+    }
+    if (body.browseId === 'FEmusic_home' && body.params === 'FAIL_PARAMS') {
+      browseCalls++
+      return new Response('Server Error', { status: 500 })
+    }
+    if (body.browseId === 'FEmusic_home' && body.params === 'ONLY_PARAMS') {
+      return new Response(JSON.stringify({
+        contents: {
+          singleColumnBrowseResultsRenderer: {
+            tabs: [{
+              tabRenderer: {
+                content: {
+                  sectionListRenderer: {
+                    contents: [{
+                      musicShelfRenderer: {
+                        title: { runs: [{ text: 'Params Only Shelf' }] },
+                        contents: [{
+                          musicResponsiveListItemRenderer: {
+                            videoId: 'paramVid001',
+                            flexColumns: [
+                              { musicResponsiveListItemFlexColumnRenderer: { text: { runs: [{ text: 'Param Song' }] } } },
+                              { musicResponsiveListItemFlexColumnRenderer: { text: { runs: [{ text: 'Param Artist' }] } } }
+                            ]
+                          }
+                        }]
+                      }
+                    }]
+                  }
+                }
+              }
+            }]
+          }
+        }
+      }), { status: 200 })
+    }
+    if (body.browseId === 'MPREb_test_album') {
+      return new Response(JSON.stringify({
+        header: {
+          musicResponsiveHeaderRenderer: {
+            title: { runs: [{ text: 'Test LP' }] },
+            straplineTextOne: { runs: [{ text: 'LP Artist' }] }
+          }
+        },
+        contents: {
+          twoColumnBrowseResultsRenderer: {
+            secondaryContents: {
+              sectionListRenderer: {
+                contents: [{
+                  musicShelfRenderer: {
+                    contents: [{
+                      musicResponsiveListItemRenderer: {
+                        videoId: 'albTrack001',
+                        flexColumns: [
+                          { musicResponsiveListItemFlexColumnRenderer: { text: { runs: [{ text: 'Opening Cut' }] } } }
+                        ],
+                        fixedColumns: [{ musicResponsiveListItemFixedColumnRenderer: { text: { runs: [{ text: '3:12' }] } } }]
+                      }
+                    }]
+                  }
+                }]
+              }
+            }
+          }
+        }
+      }), { status: 200 })
+    }
+    if (body.browseId === 'ABORT_TEST') {
+      abortCalls++
+      const err = new Error('aborted')
+      err.name = 'AbortError'
+      throw err
+    }
+    if (body.browseId === 'FEmusic_home') {
+      if (failSyncFeeds) return new Response('Offline', { status: 503 })
+      return new Response(JSON.stringify({
+        contents: {
+          singleColumnBrowseResultsRenderer: {
+            tabs: [{
+              tabRenderer: {
+                content: {
+                  sectionListRenderer: {
+                    contents: [{
+                      itemSectionRenderer: {
+                        contents: [
+                          {
+                            musicShelfRenderer: {
+                              title: { runs: [{ text: 'Nested One' }] },
+                              contents: [{
+                                musicResponsiveListItemRenderer: {
+                                  videoId: 'nestOne0001',
+                                  flexColumns: [{ musicResponsiveListItemFlexColumnRenderer: { text: { runs: [{ text: 'Song One' }] } } }]
+                                }
+                              }]
+                            }
+                          },
+                          {
+                            musicShelfRenderer: {
+                              title: { runs: [{ text: 'Nested Two' }] },
+                              contents: [{
+                                musicResponsiveListItemRenderer: {
+                                  videoId: 'nestTwo0002',
+                                  flexColumns: [{ musicResponsiveListItemFlexColumnRenderer: { text: { runs: [{ text: 'Song Two' }] } } }]
+                                }
+                              }]
+                            }
+                          }
+                        ]
+                      }
+                    }]
+                  }
+                }
+              }
+            }]
+          }
+        }
+      }), { status: 200 })
+    }
+    return new Response(JSON.stringify({ contents: {} }), { status: 200 })
+  }) as unknown as typeof fetch
+
+  try {
+    // 1. Multiple nested shelves inside itemSectionRenderer are preserved
+    const nested = await service.getHomeFeed({ mood: 'All' })
+    assert.equal(nested.shelves.length, 2)
+    assert.equal(nested.shelves[0].title, 'Nested One')
+    assert.equal(nested.shelves[1].title, 'Nested Two')
+
+    // 2. params-only chip request targets FEmusic_home with params
+    const paramFeed = await service.getHomeFeed({ params: 'ONLY_PARAMS' })
+    assert.equal(paramFeed.shelves.length, 1)
+    assert.equal(paramFeed.shelves[0].title, 'Params Only Shelf')
+
+    // 3. Failed explicit chip request returns empty instead of falling through to FEmusic_home
+    const failedChip = await service.getHomeFeed({ browseId: 'FEmusic_home', params: 'FAIL_PARAMS' })
+    assert.equal(failedChip.shelves.length, 0)
+    assert.equal(browseCalls, 2)
+
+    // 4. getAlbumSongs parses MPREb album tracklist
+    const albumSongs = await service.getAlbumSongs('MPREb_test_album')
+    assert.equal(albumSongs.length, 1)
+    assert.equal(albumSongs[0].videoId, 'albTrack001')
+    assert.equal(albumSongs[0].artist, 'LP Artist')
+    assert.equal(albumSongs[0].album, 'Test LP')
+    assert.equal(albumSongs[0].duration, 192)
+
+    // 5. syncFeed resolves dataSyncId before calling account_menu and strips CRLF sw.js_data prefix
+    const synced = await service.syncFeed({ force: true })
+    assert.equal(service.visitorData, 'CgsCRLFVISITOR')
+    assert.deepEqual(callOrder, ['channels', 'account_menu'])
+    assert.equal(accountMenuUser, 'BRAND_SYNC_42')
+    assert.equal(synced.homeFeed.shelves.length, 2)
+
+    // 6. Failed/empty refresh preserves prior cached feed instead of wiping it
+    failSyncFeeds = true
+    let persistedAfterFail = false
+    const kept = await service.syncFeed({
+      force: true,
+      onPersist: () => { persistedAfterFail = true }
+    })
+    assert.equal(persistedAfterFail, false)
+    assert.equal(kept.homeFeed.shelves.length, 2)
+    assert.equal(service.getSyncState().overallStatus, 'error')
+
+    // 7. AbortError is not retried
+    await assert.rejects(() => (service as any).fetchWithRetry('https://music.youtube.com/youtubei/v1/browse', {
+      method: 'POST',
+      body: JSON.stringify({ browseId: 'ABORT_TEST' })
+    }, { maxAttempts: 3 }), { name: 'AbortError' })
+    assert.equal(abortCalls, 1)
   } finally {
     globalThis.fetch = originalFetch
   }

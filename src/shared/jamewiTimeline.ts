@@ -138,8 +138,12 @@ export function buildJamewiTimeline(
         const wEndUs = Math.min(endUs, rawEndUs)
         const tokenText = w.text.trim()
         const foundIdx = text.indexOf(tokenText, cursor)
-        const startChar = foundIdx >= 0 ? foundIdx : cursor
-        const endChar = foundIdx >= 0 ? foundIdx + tokenText.length : Math.min(text.length, cursor + tokenText.length)
+        if (foundIdx < 0) {
+          valid = false
+          break
+        }
+        const startChar = foundIdx
+        const endChar = foundIdx + tokenText.length
 
         if (wStartUs < lastTimeUs || wEndUs <= wStartUs || endChar <= startChar) {
           valid = false
@@ -223,16 +227,27 @@ export function buildJamewiTimeline(
 
 export function getJamewiFocusCueIndex(timeline: JamewiTimeline, posUs: number, leadUs = JAMEWI_TIMING.lineLeadUs): number {
   if (timeline.cues.length === 0) return -1
-  const lookAheadUs = posUs + leadUs
-  let best = 0
+
+  // Never leave an active cue early (matches JAMeWi captions.rs display_focus_index)
+  let past = 0
   for (let i = 0; i < timeline.cues.length; i++) {
-    if (timeline.cues[i].startUs <= lookAheadUs) {
-      best = i
+    if (timeline.cues[i].startUs <= posUs) {
+      past = i + 1
     } else {
       break
     }
   }
-  return best
+  for (let i = past - 1; i >= 0; i--) {
+    if (timeline.latestEnds[i] <= posUs) break
+    if (timeline.cues[i].endUs > posUs) {
+      return i
+    }
+  }
+
+  if (past < timeline.cues.length && timeline.cues[past].startUs - posUs <= leadUs) {
+    return past
+  }
+  return Math.max(0, past - 1)
 }
 
 export function getJamewiRowAt(timeline: JamewiTimeline, posUs: number, leadUs = JAMEWI_TIMING.lineLeadUs): number {
@@ -297,7 +312,7 @@ export function createJamewiDemoTracks(): JamewiDemoTrack[] {
       id: 'jamewi-demo-karaoke',
       title: 'Northern Glass (JAMeWi Demo)',
       artist: 'Dynamic Island Karaoke Sample',
-      durationSeconds: 90,
+      durationSeconds: 26,
       initialPositionSeconds: 4,
       plainLyrics: null,
       syncedLines: [

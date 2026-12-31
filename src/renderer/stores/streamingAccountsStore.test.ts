@@ -109,3 +109,41 @@ test('useStreamingAccountsStore connects and disconnects YouTube Music', async (
   assert.equal(useStreamingAccountsStore.getState().youtubeMusicConnected, false)
   assert.equal(useStreamingAccountsStore.getState().youtubeMusicSapisid, null)
 })
+
+test('useStreamingAccountsStore ignores late sync response after disconnect', async () => {
+  storageValues.clear()
+  let resolveSync!: (value: any) => void
+  const api = (globalThis.window as any).electronAPI
+  api.syncYouTubeMusicFeed = () => new Promise((resolve) => {
+    resolveSync = resolve
+  })
+
+  const store = useStreamingAccountsStore.getState()
+  const connected = await store.connectYouTubeMusic('SAPISID=race-cookie')
+  assert.equal(connected, true)
+
+  const syncPromise = store.syncYouTubeMusicFeed(true)
+  await store.disconnectYouTubeMusic()
+  resolveSync({
+    account: { name: 'Stale User' },
+    syncState: {
+      overallStatus: 'completed',
+      currentOperation: '',
+      lastSyncedAt: Date.now(),
+      authenticated: true,
+      account: { name: 'Stale User' },
+      shelvesCount: 3,
+      historyCount: 1,
+      playlistsCount: 2,
+      likedSongsCount: 4,
+      error: null
+    }
+  })
+
+  const ok = await syncPromise
+  assert.equal(ok, false)
+  assert.equal(useStreamingAccountsStore.getState().youtubeMusicConnected, false)
+  assert.equal(useStreamingAccountsStore.getState().youtubeMusicAccount, null)
+  assert.equal(useStreamingAccountsStore.getState().youtubeMusicSyncState.shelvesCount, 0)
+  delete api.syncYouTubeMusicFeed
+})

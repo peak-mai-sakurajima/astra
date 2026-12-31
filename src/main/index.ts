@@ -5002,7 +5002,7 @@ function createWindow(): void {
     globalInputShortcutService.clear()
     mainWindow = null
     notchController?.mainWindowClosed()
-  jamewiController?.mainWindowClosed()
+    jamewiController?.mainWindowClosed()
     trayRendererReady = false
     latestTrayRendererState = { ...DEFAULT_TRAY_RENDERER_STATE }
     associatedOpenRendererReady = false
@@ -6035,9 +6035,9 @@ ipcMain.handle('lyrics-popout:getSnapshot', () => {
   return latestLyricsPopoutSnapshot
 })
 
-ipcMain.on('lyrics-popout:publishSnapshot', (_event, snapshot: LyricsPopoutSnapshot) => {
+ipcMain.on('lyrics-popout:publishSnapshot', (event, snapshot: LyricsPopoutSnapshot) => {
+  if (event.sender !== mainWindow?.webContents) return
   latestLyricsPopoutSnapshot = snapshot
-  jamewiController?.publishLyricsSnapshot(snapshot)
   if (!lyricsPopoutWindow || lyricsPopoutWindow.isDestroyed()) {
     return
   }
@@ -8078,6 +8078,10 @@ ipcMain.handle('cloud-sync:apple-music-lookup', async (_event, songId: string) =
 
 ipcMain.handle('cloud-sync:get-ytm-playlist', async (_event, playlistId: string) => {
   return defaultYouTubeMusicService.getPlaylistSongs(playlistId)
+})
+
+ipcMain.handle('cloud-sync:get-ytm-album', async (_event, browseId: string) => {
+  return defaultYouTubeMusicService.getAlbumSongs(browseId)
 })
 
 ipcMain.handle('cloud-sync:ytm-resolve-stream', async (_event, videoId: string) => {
