@@ -125,6 +125,33 @@ function inferShelfLayout(title: string, items: YouTubeMusicFeedItem[]): YouTube
   return 'compact'
 }
 
+const SUBTITLE_SEPARATOR_RE = /^[\u2022\u00b7|]$|^-$/
+const SUBTITLE_STATS_RE = /^\d[\d.,]*\s*[kmb]?\s+(views?|plays?|subscribers?|listeners?|songs?|tracks?)$/i
+
+function splitSubtitleSegments(runs: any[]): string[] {
+  const segments: string[] = []
+  let current = ''
+  for (const run of runs) {
+    const raw = typeof run?.text === 'string' ? run.text : ''
+    const trimmed = raw.trim()
+    if (!trimmed) continue
+    if (SUBTITLE_SEPARATOR_RE.test(trimmed)) {
+      const finalized = current.trim()
+      if (finalized && !/^[,&]+$/.test(finalized)) {
+        segments.push(finalized)
+      }
+      current = ''
+      continue
+    }
+    current += raw
+  }
+  const finalized = current.trim()
+  if (finalized && !/^[,&]+$/.test(finalized)) {
+    segments.push(finalized)
+  }
+  return segments
+}
+
 function extractFeedItem(item: any): YouTubeMusicFeedItem | null {
   if (!item || typeof item !== 'object') return null
 
@@ -206,21 +233,19 @@ function extractFeedItem(item: any): YouTubeMusicFeedItem | null {
     r.subtitle?.runs ||
     r.secondTitle?.runs ||
     []
-  const nonBulletRuns = subtitleRuns.filter(
-    (x: any) => x?.text && x.text.trim() !== '\u2022' && x.text.trim() !== '\u00b7' && x.text.trim() !== '-' && x.text.trim() !== '|'
-  )
+  const subtitleSegments = splitSubtitleSegments(subtitleRuns)
   let artistIdx = 0
-  if (nonBulletRuns.length > 1 && TYPE_PREFIXES.has(nonBulletRuns[0]?.text?.trim().toLowerCase())) {
+  if (subtitleSegments.length > 1 && TYPE_PREFIXES.has(subtitleSegments[0].toLowerCase())) {
     artistIdx = 1
   }
   const artist =
-    nonBulletRuns[artistIdx]?.text?.trim() ||
-    subtitleRuns[0]?.text?.trim() ||
+    subtitleSegments[artistIdx] ||
     (itemType === 'playlist' ? 'YouTube Music' : 'Unknown Artist')
   const albumFromCol3 = col3?.text?.runs?.[0]?.text?.trim()
+  const rawAlbumCandidate = subtitleSegments.length > artistIdx + 1 ? subtitleSegments[artistIdx + 1] : undefined
   const album =
     albumFromCol3 ||
-    (nonBulletRuns.length > artistIdx + 1 ? nonBulletRuns[artistIdx + 1]?.text?.trim() : undefined)
+    (rawAlbumCandidate && !SUBTITLE_STATS_RE.test(rawAlbumCandidate) ? rawAlbumCandidate : undefined)
 
   const durationText =
     r.fixedColumns?.[0]?.musicResponsiveListItemFixedColumnRenderer?.text?.runs?.[0]?.text ||
@@ -2000,21 +2025,18 @@ export class YouTubeMusicService {
           syncedAt
         }
         const historyCount = history.reduce((sum, sec) => sum + sec.songs.length, 0)
+        const noShelvesReturned = totalMergedShelves === 0
         const syncState: YouTubeMusicFeedSyncState = {
-          overallStatus: totalMergedShelves === 0 && homeRes.status === 'rejected' && newReleasesRes.status === 'rejected'
-            ? 'error'
-            : 'completed',
+          overallStatus: noShelvesReturned ? 'error' : 'completed',
           currentOperation: '',
-          lastSyncedAt: syncedAt,
+          lastSyncedAt: noShelvesReturned ? this.syncState.lastSyncedAt : syncedAt,
           authenticated: this.connected,
           account,
           shelvesCount: totalMergedShelves,
           historyCount,
           playlistsCount: accountPlaylists.length,
           likedSongsCount: likedSongs.length,
-          error: totalMergedShelves === 0 && homeRes.status === 'rejected' && newReleasesRes.status === 'rejected'
-            ? 'Could not fetch YouTube Music feed.'
-            : null
+          error: noShelvesReturned ? 'Could not fetch YouTube Music feed.' : null
         }
 
         const snapshot: YouTubeMusicFeedSyncSnapshot = {

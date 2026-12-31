@@ -366,6 +366,9 @@ export default function HomeAlgorithmicFeed() {
     try {
       const snapshot = await window.electronAPI.syncYouTubeMusicFeed({ force })
       applySyncSnapshot(snapshot)
+      if (snapshot?.syncState?.overallStatus === 'error') {
+        setError(snapshot.syncState.error || 'Could not sync YouTube Music feed.')
+      }
       setSelectedMood('All')
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not sync YouTube Music feed.')

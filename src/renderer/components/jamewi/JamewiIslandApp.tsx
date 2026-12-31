@@ -67,28 +67,29 @@ function renderCueText(cue: JamewiCue, posUs: number, animate: boolean, isFocuse
     const vis = getJamewiSpanVisual(span, posUs, animate && isFocused)
     const fillPct = Math.max(0, Math.min(100, vis.progress * 100))
     const useSweep = isFocused && animate && fillPct > 0 && fillPct < 100
-    const wordStyle: CSSProperties = {
+    const glowShadow = !useSweep && vis.glow > 0.05
+      ? `0 0 ${(vis.glow * 10).toFixed(1)}px rgba(255, 255, 255, ${(vis.glow * 0.42).toFixed(2)})`
+      : undefined
+    const wordStyle = {
       transform: animate && isFocused ? `translateY(${-vis.liftPx.toFixed(2)}px) scale(${vis.scale.toFixed(3)})` : undefined,
       color: !isFocused
         ? 'rgba(248, 250, 252, 0.45)'
         : useSweep
-          ? 'transparent'
+          ? 'rgba(248, 250, 252, 0.52)'
           : fillPct >= 100 || (fillPct > 0 && !animate)
             ? '#ffffff'
             : 'rgba(248, 250, 252, 0.52)',
-      backgroundImage: useSweep
-        ? `linear-gradient(90deg, #ffffff 0%, #ffffff ${fillPct.toFixed(1)}%, rgba(248, 250, 252, 0.52) ${fillPct.toFixed(1)}%, rgba(248, 250, 252, 0.52) 100%)`
-        : undefined,
-      WebkitBackgroundClip: useSweep ? 'text' : undefined,
-      backgroundClip: useSweep ? 'text' : undefined,
-      textShadow: vis.glow > 0.05
-        ? `0 0 ${(vis.glow * 12).toFixed(1)}px rgba(255, 255, 255, ${(vis.glow * 0.55).toFixed(2)})`
-        : undefined
-    }
+      textShadow: glowShadow,
+      ...(useSweep ? { '--jamewi-sweep-right': `${(100 - fillPct).toFixed(1)}%` } : {})
+    } as CSSProperties
     parts.push({
       key: `w-${i}`,
       node: (
-        <span className="jamewi-word" style={wordStyle}>
+        <span
+          className={useSweep ? 'jamewi-word is-sweeping' : 'jamewi-word'}
+          data-text={useSweep ? span.text : undefined}
+          style={wordStyle}
+        >
           {span.text}
         </span>
       )
@@ -395,6 +396,12 @@ export default function JamewiIslandApp() {
     reduced ? 'reduce-motion' : ''
   ].filter(Boolean).join(' ')
 
+  const hoverZoneClasses = [
+    'jamewi-hover-zone',
+    !hasMedia && !minimizedLip ? 'is-hidden' : '',
+    minimizedLip ? 'is-minimized' : ''
+  ].filter(Boolean).join(' ')
+
   const artNode = (variant: 'pill' | 'expanded') => (
     <div className={`jamewi-art jamewi-art-${variant}`}>
       {artwork && badArtwork !== artwork ? (
@@ -408,12 +415,15 @@ export default function JamewiIslandApp() {
   return (
     <div className="jamewi-stage">
       <div
-        className={shellClasses}
-        style={shellStyle}
+        className={hoverZoneClasses}
         onPointerEnter={handleEnter}
         onPointerLeave={handleLeave}
-        aria-label="JAMeWi Dynamic Island"
       >
+        <div
+          className={shellClasses}
+          style={shellStyle}
+          aria-label="JAMeWi Dynamic Island"
+        >
         {minimizedLip ? (
           <div
             className="jamewi-lip-indicator"
@@ -651,6 +661,7 @@ export default function JamewiIslandApp() {
             </div>
           </div>
         )}
+        </div>
       </div>
     </div>
   )

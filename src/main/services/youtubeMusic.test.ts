@@ -1697,3 +1697,114 @@ test('YouTubeMusicService preserves multiple nested shelves, handles params-only
   }
 })
 
+test('YouTubeMusicService syncFeed reports error on first-run swallowed HTTP 503 without persisting empty snapshot', async () => {
+  const service = new YouTubeMusicService()
+  const originalFetch = globalThis.fetch
+
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input)
+    if (url.includes('/sw.js_data')) {
+      return new Response(")]}'\n[[null,null,[\"CgtVISITOR503\"]]]", { status: 200 })
+    }
+    return new Response('Service Unavailable', { status: 503 })
+  }) as unknown as typeof fetch
+
+  try {
+    let persisted = false
+    const snapshot = await service.syncFeed({
+      force: true,
+      onPersist: () => {
+        persisted = true
+      }
+    })
+
+    assert.equal(snapshot.homeFeed.shelves.length, 0)
+    assert.equal(snapshot.syncState.overallStatus, 'error')
+    assert.ok(snapshot.syncState.error)
+    assert.equal(snapshot.syncState.lastSyncedAt, null)
+    assert.equal(service.getSyncState().overallStatus, 'error')
+    assert.equal(service.getSyncState().lastSyncedAt, null)
+    assert.equal(service.getCachedFeed(), null)
+    assert.equal(persisted, false)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('YouTubeMusicService getHomeFeed groups comma-separated artists and strips view-count album artifacts', async () => {
+  const service = new YouTubeMusicService()
+  const originalFetch = globalThis.fetch
+
+  globalThis.fetch = (async () => {
+    return new Response(JSON.stringify({
+      contents: {
+        singleColumnBrowseResultsRenderer: {
+          tabs: [{
+            tabRenderer: {
+              content: {
+                sectionListRenderer: {
+                  contents: [{
+                    musicCarouselShelfRenderer: {
+                      header: {
+                        musicCarouselShelfBasicHeaderRenderer: {
+                          title: { runs: [{ text: 'Real Shape Shelf' }] }
+                        }
+                      },
+                      contents: [
+                        {
+                          musicTwoRowItemRenderer: {
+                            navigationEndpoint: {
+                              browseEndpoint: { browseId: 'VLRDCLAK5uy_multiartist' }
+                            },
+                            title: { runs: [{ text: 'Uncut Bollywood' }] },
+                            subtitle: {
+                              runs: [
+                                { text: 'Alka Yagnik' },
+                                { text: ', ' },
+                                { text: 'Udit Narayan' },
+                                { text: ', ' },
+                                { text: 'Abhijeet Bhattacharya' }
+                              ]
+                            }
+                          }
+                        },
+                        {
+                          musicTwoRowItemRenderer: {
+                            navigationEndpoint: {
+                              browseEndpoint: { browseId: 'VLPL_community_123' }
+                            },
+                            title: { runs: [{ text: 'Old is gold' }] },
+                            subtitle: {
+                              runs: [
+                                { text: 'Kewal Thakur' },
+                                { text: ' • ' },
+                                { text: '7.1M views' }
+                              ]
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  }]
+                }
+              }
+            }
+          }]
+        }
+      }
+    }), { status: 200 })
+  }) as unknown as typeof fetch
+
+  try {
+    const feed = await service.getHomeFeed({ mood: 'All' })
+    assert.equal(feed.shelves.length, 1)
+    assert.equal(feed.shelves[0].items.length, 2)
+    assert.equal(feed.shelves[0].items[0].artist, 'Alka Yagnik, Udit Narayan, Abhijeet Bhattacharya')
+    assert.equal(feed.shelves[0].items[0].album, undefined)
+    assert.equal(feed.shelves[0].items[1].artist, 'Kewal Thakur')
+    assert.equal(feed.shelves[0].items[1].album, undefined)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
