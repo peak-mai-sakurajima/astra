@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef } from 'react'
 import { usePlayerStore } from '../stores/playerStore'
 import { useLyricsStore } from '../stores/lyricsStore'
 import { useLyricsPopoutStore } from '../stores/lyricsPopoutStore'
+import { useJamewiStore } from '../stores/jamewiStore'
 import { useUIStore } from '../stores/uiStore'
 import { useAudioSettingsStore } from '../stores/audioSettingsStore'
 import type { LyricsPopoutSnapshot } from '../../types/lyricsPopout'
@@ -59,10 +60,13 @@ function buildLyricsPopoutSnapshot(
 
 export function useLyricsPopoutBridge(): void {
   const lyricsPopoutIsOpen = useLyricsPopoutStore((s) => s.windowState.isOpen)
+  const jamewiIsOpen = useJamewiStore((s) => s.state.isOpen)
+  const setJamewiState = useJamewiStore((s) => s.setState)
+  const anyLyricsOverlayOpen = lyricsPopoutIsOpen || jamewiIsOpen
   const setWindowState = useLyricsPopoutStore((s) => s.setWindowState)
   const currentTrack = usePlayerStore((s) => s.currentTrack)
   const playbackState = usePlayerStore((s) => s.playbackState)
-  const currentTime = usePlayerStore((s) => lyricsPopoutIsOpen ? s.currentTime : 0)
+  const currentTime = usePlayerStore((s) => anyLyricsOverlayOpen ? s.currentTime : 0)
   const duration = usePlayerStore((s) => s.duration)
   const effectiveDelayMs = useAudioSettingsStore((s) => s.effectiveDelayMs)
   const lyricsTrackPath = useLyricsStore((s) => s.currentTrackPath)
@@ -134,11 +138,20 @@ export function useLyricsPopoutBridge(): void {
       setWindowState(state)
     })
 
+    if (window.electronAPI.jamewi) {
+      void window.electronAPI.jamewi.getState().then((state) => {
+        if (!isMounted) return
+        setJamewiState(state)
+      }).catch(() => {})
+    }
+    const unsubJamewi = window.electronAPI.jamewi?.onState?.(setJamewiState)
+
     return () => {
       isMounted = false
       unsubscribe()
+      unsubJamewi?.()
     }
-  }, [setWindowState])
+  }, [setJamewiState, setWindowState])
 
   useEffect(() => {
     const unsubscribe = window.electronAPI.lyricsPopout.onCommand((command) => {
@@ -166,22 +179,27 @@ export function useLyricsPopoutBridge(): void {
     const nextSnapshot = buildLyricsPopoutSnapshot(bridgeState)
     const reason = getLyricsPopoutPublishReason({
       trigger: 'state-change',
-      isWindowOpen: lyricsPopoutIsOpen,
+      isWindowOpen: anyLyricsOverlayOpen,
       wasWindowOpen: previousWindowOpenRef.current,
       nextSnapshot,
       lastPublishedSnapshot: lastPublishedSnapshotRef.current,
       now: nextSnapshot.capturedAt
     })
 
-    previousWindowOpenRef.current = lyricsPopoutIsOpen
+    previousWindowOpenRef.current = anyLyricsOverlayOpen
 
     if (reason === 'closed' || reason === 'not-needed') {
       return
     }
 
-    window.electronAPI.lyricsPopout.publishSnapshot(nextSnapshot)
+    if (lyricsPopoutIsOpen) {
+      window.electronAPI.lyricsPopout.publishSnapshot(nextSnapshot)
+    }
+    if (jamewiIsOpen && window.electronAPI.jamewi?.publishLyricsSnapshot) {
+      window.electronAPI.jamewi.publishLyricsSnapshot(nextSnapshot)
+    }
     lastPublishedSnapshotRef.current = nextSnapshot
-  }, [bridgeState, lyricsPopoutIsOpen])
+  }, [anyLyricsOverlayOpen, bridgeState, jamewiIsOpen, lyricsPopoutIsOpen])
 
   useEffect(() => {
     if (resyncTimerRef.current !== null) {
@@ -189,7 +207,7 @@ export function useLyricsPopoutBridge(): void {
       resyncTimerRef.current = null
     }
 
-    if (!lyricsPopoutIsOpen || playbackState !== 'playing') {
+    if (!anyLyricsOverlayOpen || playbackState !== 'playing') {
       return
     }
 
@@ -212,7 +230,12 @@ export function useLyricsPopoutBridge(): void {
         return
       }
 
-      window.electronAPI.lyricsPopout.publishSnapshot(nextSnapshot)
+      if (lyricsPopoutIsOpen) {
+        window.electronAPI.lyricsPopout.publishSnapshot(nextSnapshot)
+      }
+      if (jamewiIsOpen && window.electronAPI.jamewi?.publishLyricsSnapshot) {
+        window.electronAPI.jamewi.publishLyricsSnapshot(nextSnapshot)
+      }
       lastPublishedSnapshotRef.current = nextSnapshot
     }, LYRICS_POPOUT_RESYNC_INTERVAL_MS)
 
@@ -222,5 +245,5 @@ export function useLyricsPopoutBridge(): void {
         resyncTimerRef.current = null
       }
     }
-  }, [lyricsPopoutIsOpen, playbackState])
+  }, [anyLyricsOverlayOpen, jamewiIsOpen, lyricsPopoutIsOpen, playbackState])
 }

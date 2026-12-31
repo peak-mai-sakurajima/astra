@@ -2,8 +2,9 @@ import { parseCompanionDeviceInfo, type CompanionDeviceInfo } from '../shared/co
 import { app, BrowserWindow, ipcMain, shell, dialog, nativeImage, clipboard, screen, safeStorage, powerMonitor, protocol, session, globalShortcut, Menu, Tray, type MenuItemConstructorOptions } from 'electron'
 import { join, basename, extname } from 'path'
 import { NotchController } from './services/notchController'
+import { JamewiController } from './services/jamewiController'
 import { installFixedWindowZoom } from './fixedWindowZoom'
-import { readFile, writeFile, mkdtemp, rm, access, mkdir, stat } from 'fs/promises'
+import { readFile, writeFile, rename, unlink, mkdtemp, rm, access, mkdir, stat } from 'fs/promises'
 import { existsSync, readFileSync } from 'fs'
 import { cpus, tmpdir, hostname, networkInterfaces, setPriority, constants as osConstants } from 'os'
 import { execFile, execFileSync, spawn, type ChildProcessWithoutNullStreams, type ExecFileOptions } from 'child_process'
@@ -351,6 +352,16 @@ import {
 } from './services/youtubeMusic'
 import { fetchNetworkAudioResponse, isHttpUrl } from './services/networkAudioStream'
 
+import type {
+  YouTubeMusicAccountInfo,
+  YouTubeMusicFeedItem,
+  YouTubeMusicFeedRequest,
+  YouTubeMusicFeedResponse,
+  YouTubeMusicFeedSyncSnapshot,
+  YouTubeMusicFeedSyncState,
+  YouTubeMusicHistorySection
+} from '../types/remoteStream'
+
 // Check if running in development
 const isDev = process.env.NODE_ENV === 'development'
 if (process.platform === 'linux') {
@@ -380,6 +391,7 @@ let mainWindow: BrowserWindow | null = null
 let hrtfProfileService: HrtfProfileService | null = null
 let miniWindow: BrowserWindow | null = null
 let notchController: NotchController | null = null
+let jamewiController: JamewiController | null = null
 let lyricsPopoutWindow: BrowserWindow | null = null
 let appTray: Tray | null = null
 const scopePopoutWindows: Record<ScopeKind, BrowserWindow | null> = {
@@ -4990,6 +5002,7 @@ function createWindow(): void {
     globalInputShortcutService.clear()
     mainWindow = null
     notchController?.mainWindowClosed()
+  jamewiController?.mainWindowClosed()
     trayRendererReady = false
     latestTrayRendererState = { ...DEFAULT_TRAY_RENDERER_STATE }
     associatedOpenRendererReady = false
@@ -5033,6 +5046,7 @@ function createWindow(): void {
   broadcastLocalApiStatus()
   broadcastLyricsStatus()
   notchController?.reconcile()
+  jamewiController?.reconcile()
 }
 
 async function maybeRunAudioMetadataBackfillOnce(): Promise<void> {
@@ -5630,6 +5644,21 @@ app.whenReady().then(async () => {
     rendererUrl: isDev ? process.env['ELECTRON_RENDERER_URL'] : undefined,
   })
   await notchController.initialize()
+  jamewiController = new JamewiController({
+    getMainWindow: () => mainWindow,
+    openAstra: focusOrCreateMainWindow,
+    sendCommand: sendMiniPlayerCommand,
+    sendLyricsCommand: (command) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('lyrics-popout:command', command)
+      }
+    },
+    preload: join(__dirname, '../preload/index.js'),
+    rendererFile: join(__dirname, '../renderer/index.html'),
+    rendererUrl: isDev ? process.env['ELECTRON_RENDERER_URL'] : undefined,
+  })
+  await jamewiController.initialize()
+  await loadYtmFeedCache()
   localApiConfig = await loadLocalApiConfigFromMeta()
   phoneRemoteConfig = await loadPhoneRemoteConfigFromMeta(localApiConfig.controlsEnabled)
   parallaxHostConfig = await loadParallaxHostConfigFromMeta()
@@ -5743,6 +5772,7 @@ app.on('window-all-closed', () => {
 app.on('before-quit', () => {
   isAppQuitting = true
   notchController?.dispose()
+  jamewiController?.dispose()
   destroyAppTray()
   globalInputShortcutService.clear()
   if (mainWindowPersistTimer !== null) {
@@ -5957,6 +5987,7 @@ ipcMain.on('mini-player:publishSnapshot', (event, snapshot: MiniPlayerSnapshot) 
   const mergedSnapshot = mergeMiniPlayerSnapshots(latestMiniPlayerSnapshot, snapshot)
   latestMiniPlayerSnapshot = mergedSnapshot
   notchController?.publishSnapshot(mergedSnapshot)
+  jamewiController?.publishSnapshot(mergedSnapshot)
   localApiService.publishSnapshot(mergedSnapshot)
   phoneRemoteService.publishSnapshot(mergedSnapshot)
   lastFmService.publishSnapshot(mergedSnapshot)
@@ -6005,11 +6036,12 @@ ipcMain.handle('lyrics-popout:getSnapshot', () => {
 })
 
 ipcMain.on('lyrics-popout:publishSnapshot', (_event, snapshot: LyricsPopoutSnapshot) => {
+  latestLyricsPopoutSnapshot = snapshot
+  jamewiController?.publishLyricsSnapshot(snapshot)
   if (!lyricsPopoutWindow || lyricsPopoutWindow.isDestroyed()) {
     return
   }
 
-  latestLyricsPopoutSnapshot = snapshot
   lyricsPopoutWindow.webContents.send('lyrics-popout:snapshot', snapshot)
 })
 
@@ -7912,14 +7944,40 @@ ipcMain.handle('cloud-sync:apple-music-transform-init', async (_event, rawInitBu
   return new Uint8Array(transformed.buffer, transformed.byteOffset, transformed.byteLength)
 })
 
+function getYtmFeedCachePath(): string {
+  return join(app.getPath('userData'), 'ytm-feed-sync-cache.json')
+}
+
+async function loadYtmFeedCache(): Promise<void> {
+  try {
+    const raw = await readFile(getYtmFeedCachePath(), 'utf8')
+    const parsed = JSON.parse(raw) as YouTubeMusicFeedSyncSnapshot
+    defaultYouTubeMusicService.hydrateFeedCache(parsed)
+  } catch {
+    // Missing or unreadable cache is non-fatal
+  }
+}
+
+async function saveYtmFeedCache(snapshot: YouTubeMusicFeedSyncSnapshot): Promise<void> {
+  const target = getYtmFeedCachePath()
+  const tmp = `${target}.tmp`
+  await writeFile(tmp, JSON.stringify(snapshot), 'utf8')
+  await rename(tmp, target)
+}
+
+async function clearYtmFeedCacheFile(): Promise<void> {
+  try {
+    await unlink(getYtmFeedCachePath())
+  } catch {
+    // Missing cache file is fine
+  }
+}
+
 ipcMain.handle('cloud-sync:youtube-music-auth', async (_event, params: { sapisid?: string; cookieHeader?: string; accessToken?: string; refreshToken?: string; disconnect?: boolean }) => {
   try {
     if (params?.disconnect) {
-      defaultYouTubeMusicService.connected = false
-      defaultYouTubeMusicService.sapisid = null
-      defaultYouTubeMusicService.cookieHeader = null
-      defaultYouTubeMusicService.oauthToken = null
-      defaultYouTubeMusicService.refreshToken = null
+      defaultYouTubeMusicService.disconnect()
+      await clearYtmFeedCacheFile()
       return {
         authenticated: false,
         sapisid: null,
@@ -7951,11 +8009,8 @@ ipcMain.handle('cloud-sync:youtube-music-status', async () => {
 })
 
 ipcMain.handle('cloud-sync:youtube-music-disconnect', async () => {
-  defaultYouTubeMusicService.connected = false
-  defaultYouTubeMusicService.sapisid = null
-  defaultYouTubeMusicService.cookieHeader = null
-  defaultYouTubeMusicService.oauthToken = null
-  defaultYouTubeMusicService.refreshToken = null
+  defaultYouTubeMusicService.disconnect()
+  await clearYtmFeedCacheFile()
   return {
     authenticated: false,
     sapisid: null,
@@ -7963,8 +8018,42 @@ ipcMain.handle('cloud-sync:youtube-music-disconnect', async () => {
   }
 })
 
-ipcMain.handle('cloud-sync:get-ytm-feed', async (_event, params?: { mood?: string }) => {
-  return defaultYouTubeMusicService.getHomeFeed(params?.mood)
+ipcMain.handle('cloud-sync:get-ytm-feed', async (_event, params?: YouTubeMusicFeedRequest): Promise<YouTubeMusicFeedResponse> => {
+  return defaultYouTubeMusicService.getHomeFeed(params)
+})
+
+ipcMain.handle('cloud-sync:ytm-sync-feed', async (_event, params?: { force?: boolean }): Promise<YouTubeMusicFeedSyncSnapshot> => {
+  return defaultYouTubeMusicService.syncFeed({
+    force: Boolean(params?.force),
+    onPersist: saveYtmFeedCache
+  })
+})
+
+ipcMain.handle('cloud-sync:ytm-get-cached-feed', async (): Promise<YouTubeMusicFeedSyncSnapshot | null> => {
+  if (!defaultYouTubeMusicService.getCachedFeed()) {
+    await loadYtmFeedCache()
+  }
+  return defaultYouTubeMusicService.getCachedFeed()
+})
+
+ipcMain.handle('cloud-sync:ytm-get-sync-state', async (): Promise<YouTubeMusicFeedSyncState> => {
+  return defaultYouTubeMusicService.getSyncState()
+})
+
+ipcMain.handle('cloud-sync:ytm-get-account-info', async (): Promise<YouTubeMusicAccountInfo | null> => {
+  return defaultYouTubeMusicService.getAccountInfo()
+})
+
+ipcMain.handle('cloud-sync:ytm-get-history', async (): Promise<YouTubeMusicHistorySection[]> => {
+  return defaultYouTubeMusicService.getMusicHistory()
+})
+
+ipcMain.handle('cloud-sync:ytm-get-account-playlists', async (): Promise<YouTubeMusicFeedItem[]> => {
+  return defaultYouTubeMusicService.getAccountPlaylists()
+})
+
+ipcMain.handle('cloud-sync:ytm-get-liked-songs', async (): Promise<YouTubeMusicFeedItem[]> => {
+  return defaultYouTubeMusicService.getLikedSongs()
 })
 
 ipcMain.handle('cloud-sync:ytm-search', async (_event, query: string) => {

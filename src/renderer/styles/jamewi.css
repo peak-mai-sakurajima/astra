@@ -1,0 +1,498 @@
+/* JAMeWi 1.2.1 Dynamic Island material, choreography, and karaoke styling */
+html[data-window-mode='jamewi'],
+body[data-window-mode='jamewi'] {
+  margin: 0;
+  padding: 0;
+  background: transparent !important;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.jamewi-stage {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  pointer-events: none;
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+}
+
+.jamewi-shell {
+  position: relative;
+  margin-top: 10px;
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  color: #f8fafc;
+  background: rgba(16, 18, 24, var(--jamewi-opacity, 0.88));
+  backdrop-filter: blur(28px) saturate(160%);
+  -webkit-backdrop-filter: blur(28px) saturate(160%);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow:
+    0 1.4px 3px rgba(0, 0, 0, 0.45),
+    0 4px 12px rgba(0, 0, 0, 0.34),
+    0 6.6px 24px rgba(0, 0, 0, 0.22),
+    inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  transition:
+    width 320ms cubic-bezier(0.22, 1, 0.36, 1),
+    height 320ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-radius 320ms cubic-bezier(0.22, 1, 0.36, 1),
+    margin-top 260ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 280ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 200ms ease,
+    border-color 200ms ease;
+  will-change: width, height, border-radius, transform;
+}
+
+.jamewi-shell.is-hidden {
+  opacity: 0;
+  transform: scale(0.64) translateY(-10px);
+  pointer-events: none;
+}
+
+.jamewi-shell.is-circle {
+  width: 50px;
+  height: 50px;
+  border-radius: 25px;
+}
+
+.jamewi-shell.is-pill {
+  height: 50px;
+  border-radius: 25px;
+}
+
+.jamewi-shell.is-expanded {
+  width: 420px;
+  border-radius: 24px;
+  border-color: rgba(255, 255, 255, 0.22);
+}
+
+.jamewi-shell.is-minimized {
+  margin-top: 0;
+  width: 108px;
+  height: 14px;
+  border-radius: 0 0 9px 9px;
+  border-top: none;
+  cursor: pointer;
+}
+
+.jamewi-lip-indicator {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.jamewi-lip-bar {
+  width: 42px;
+  height: 3px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.52);
+  transition: opacity 160ms ease, transform 160ms ease;
+}
+
+.jamewi-shell.is-minimized:hover .jamewi-lip-bar {
+  background: rgba(255, 255, 255, 0.9);
+  transform: scaleX(1.1);
+}
+
+/* Compact pill layout */
+.jamewi-pill-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: 50px;
+  padding: 6px 16px 6px 6px;
+  gap: 10px;
+  box-sizing: border-box;
+}
+
+.jamewi-art {
+  flex: 0 0 auto;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.72);
+  transition:
+    width 300ms cubic-bezier(0.22, 1, 0.36, 1),
+    height 300ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-radius 300ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.jamewi-art img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.jamewi-art-pill {
+  width: 38px;
+  height: 38px;
+  border-radius: 19px;
+}
+
+.jamewi-art-expanded {
+  width: 54px;
+  height: 54px;
+  border-radius: 12px;
+}
+
+.jamewi-pill-content {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 3px;
+  transition: opacity 145ms ease;
+}
+
+.jamewi-pill-content.is-fading {
+  opacity: 0;
+  transition-duration: 85ms;
+}
+
+.jamewi-pill-line {
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.jamewi-pill-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.jamewi-silk-track {
+  position: relative;
+  flex: 1 1 auto;
+  height: 3px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.16);
+  overflow: hidden;
+}
+
+.jamewi-silk-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--jamewi-accent, #38bdf8), rgba(255, 255, 255, 0.94));
+  box-shadow: 0 0 8px rgba(56, 189, 248, 0.55);
+  transition: width 120ms linear;
+}
+
+.jamewi-timer {
+  flex: 0 0 auto;
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 10.5px;
+  color: rgba(248, 250, 252, 0.72);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Expanded layout */
+.jamewi-expanded {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  padding: 12px 14px;
+  box-sizing: border-box;
+  gap: 8px;
+}
+
+.jamewi-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.jamewi-title-wrap {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.jamewi-title {
+  font-size: 15.5px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: #fff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.jamewi-artist {
+  font-size: 12px;
+  color: rgba(248, 250, 252, 0.66);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.jamewi-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+
+.jamewi-icon-btn {
+  width: 26px;
+  height: 26px;
+  border-radius: 13px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(248, 250, 252, 0.85);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  transition: background 140ms ease, transform 120ms ease, border-color 140ms ease;
+}
+
+.jamewi-icon-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.16);
+  border-color: rgba(255, 255, 255, 0.22);
+}
+
+.jamewi-icon-btn:active:not(:disabled) {
+  transform: scale(0.93);
+}
+
+.jamewi-icon-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+/* 3-verse scrolling lyrics reel */
+.jamewi-reel {
+  position: relative;
+  height: 100px;
+  overflow: hidden;
+  border-radius: 12px;
+  mask-image: linear-gradient(to bottom, transparent 0%, #000 18%, #000 82%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 18%, #000 82%, transparent 100%);
+}
+
+.jamewi-reel-track {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.jamewi-reel-row {
+  height: 33px;
+  padding: 0 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  cursor: pointer;
+  border: none;
+  background: transparent;
+  width: 100%;
+  box-sizing: border-box;
+  color: rgba(248, 250, 252, 0.48);
+  transition: opacity 200ms ease, transform 200ms ease;
+}
+
+.jamewi-reel-row:hover {
+  color: rgba(248, 250, 252, 0.85);
+}
+
+.jamewi-reel-row.is-active {
+  color: #fff;
+}
+
+.jamewi-reel-text {
+  display: inline-block;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 650;
+  line-height: 1.2;
+}
+
+.jamewi-word {
+  display: inline-block;
+  transition: color 90ms linear, text-shadow 180ms ease;
+  will-change: transform;
+}
+
+.jamewi-word-space {
+  display: inline-block;
+  white-space: pre;
+}
+
+.jamewi-pause-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 18px;
+}
+
+.jamewi-pause-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: rgba(248, 250, 252, 0.25);
+  transition: transform 140ms ease, background 140ms ease, opacity 140ms ease;
+}
+
+.jamewi-plain-scroll {
+  height: 100px;
+  overflow-y: auto;
+  padding: 6px 10px;
+  box-sizing: border-box;
+  font-size: 12px;
+  line-height: 1.5;
+  color: rgba(248, 250, 252, 0.82);
+  white-space: pre-wrap;
+  scrollbar-width: none;
+}
+
+.jamewi-plain-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+/* Progress scrubber */
+.jamewi-progress-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.jamewi-seek-input {
+  flex: 1 1 auto;
+  -webkit-appearance: none;
+  appearance: none;
+  height: 4px;
+  border-radius: 999px;
+  background: linear-gradient(
+    to right,
+    var(--jamewi-accent, #38bdf8) 0%,
+    var(--jamewi-accent, #38bdf8) var(--jamewi-fill, 0%),
+    rgba(255, 255, 255, 0.2) var(--jamewi-fill, 0%),
+    rgba(255, 255, 255, 0.2) 100%
+  );
+  cursor: pointer;
+  outline: none;
+}
+
+.jamewi-seek-input::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+  transition: transform 120ms ease;
+}
+
+.jamewi-seek-input:hover::-webkit-slider-thumb {
+  transform: scale(1.2);
+}
+
+/* Transport row */
+.jamewi-controls {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.jamewi-ctrl-btn {
+  height: 28px;
+  width: 38px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.08);
+  color: #f8fafc;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  transition: background 140ms ease, transform 120ms ease;
+}
+
+.jamewi-ctrl-btn.is-primary {
+  width: 48px;
+  background: rgba(255, 255, 255, 0.18);
+  border-color: rgba(255, 255, 255, 0.24);
+}
+
+.jamewi-ctrl-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.24);
+}
+
+.jamewi-ctrl-btn:active:not(:disabled) {
+  transform: scale(0.93);
+}
+
+.jamewi-ctrl-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.jamewi-badge-btn {
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(248, 250, 252, 0.8);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  cursor: pointer;
+}
+
+.jamewi-badge-btn:hover {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.jamewi-shell.reduce-motion,
+.jamewi-shell.reduce-motion *,
+.jamewi-shell.reduce-motion .jamewi-art,
+.jamewi-shell.reduce-motion .jamewi-pill-content,
+.jamewi-shell.reduce-motion .jamewi-reel-track,
+.jamewi-shell.reduce-motion .jamewi-reel-row,
+.jamewi-shell.reduce-motion .jamewi-word,
+.jamewi-shell.reduce-motion .jamewi-silk-fill,
+.jamewi-shell.reduce-motion .jamewi-pause-dot {
+  transition: none !important;
+  animation: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .jamewi-shell,
+  .jamewi-art,
+  .jamewi-pill-content,
+  .jamewi-reel-track,
+  .jamewi-reel-row,
+  .jamewi-word,
+  .jamewi-silk-fill,
+  .jamewi-pause-dot {
+    transition: none !important;
+    animation: none !important;
+  }
+}

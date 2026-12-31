@@ -100,6 +100,7 @@ import type { AppBuildInfo } from '../../../types/appBuildInfo'
 import type { CompanionApiScope } from '../../../types/companionApi'
 import type { DesktopIntegrationPrefs } from '../../../types/desktopIntegration'
 import NotchSettings from '../notch/NotchSettings'
+import JamewiSettings from '../jamewi/JamewiSettings'
 import ParallaxSettingsPanel from '../parallax/ParallaxSettingsPanel'
 
 type ResetActionId =
@@ -3060,6 +3061,7 @@ export default function SettingsView() {
               <h3>Experimental</h3>
             </div>
             <div className="settings-cards">
+              <JamewiSettings />
               {window.electronAPI.platform === 'darwin' && <NotchSettings />}
               <div className="settings-card">
                 <div className="settings-card-label">Controller Support</div>

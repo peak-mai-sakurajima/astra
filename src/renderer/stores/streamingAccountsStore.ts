@@ -5,6 +5,10 @@ import {
   YOUTUBE_MUSIC_AUTH_STORAGE_KEY
 } from '../constants/settingsStorageKeys'
 import { useLibraryStore, type DbTrack } from './libraryStore'
+import type {
+  YouTubeMusicAccountInfo,
+  YouTubeMusicFeedSyncState
+} from '../../types/remoteStream'
 
 export interface CatalogMatchState {
   status: 'idle' | 'matching' | 'complete' | 'cancelled' | 'error'
@@ -31,6 +35,8 @@ interface StreamingAccountsState {
   youtubeMusicOauthToken: string | null
   youtubeMusicIsConnecting: boolean
   youtubeMusicError: string | null
+  youtubeMusicAccount: YouTubeMusicAccountInfo | null
+  youtubeMusicSyncState: YouTubeMusicFeedSyncState
 
   isInitialized: boolean
 
@@ -42,6 +48,8 @@ interface StreamingAccountsState {
 
   connectYouTubeMusic: (cookieOrSapisid: string) => Promise<boolean>
   disconnectYouTubeMusic: () => Promise<void>
+  syncYouTubeMusicFeed: (force?: boolean) => Promise<boolean>
+  refreshYouTubeMusicSyncState: () => Promise<void>
 }
 
 let activeMatchAbort = false
@@ -91,6 +99,19 @@ export const useStreamingAccountsStore = create<StreamingAccountsState>((set, ge
   youtubeMusicOauthToken: null,
   youtubeMusicIsConnecting: false,
   youtubeMusicError: null,
+  youtubeMusicAccount: null,
+  youtubeMusicSyncState: {
+    overallStatus: 'idle',
+    currentOperation: '',
+    lastSyncedAt: null,
+    authenticated: false,
+    account: null,
+    shelvesCount: 0,
+    historyCount: 0,
+    playlistsCount: 0,
+    likedSongsCount: 0,
+    error: null
+  },
 
   isInitialized: false,
 
@@ -139,6 +160,7 @@ export const useStreamingAccountsStore = create<StreamingAccountsState>((set, ge
               youtubeMusicSapisid: ytmRes.sapisid,
               youtubeMusicOauthToken: ytmRes.oauthToken
             })
+            void get().refreshYouTubeMusicSyncState()
           }
         } catch {}
       } else if (window.electronAPI?.youtubeMusicStatus) {
@@ -150,6 +172,7 @@ export const useStreamingAccountsStore = create<StreamingAccountsState>((set, ge
               youtubeMusicSapisid: ytmStatus.sapisid,
               youtubeMusicOauthToken: ytmStatus.oauthToken
             })
+            void get().refreshYouTubeMusicSyncState()
           }
         } catch {}
       }
@@ -388,6 +411,7 @@ export const useStreamingAccountsStore = create<StreamingAccountsState>((set, ge
           youtubeMusicIsConnecting: false,
           youtubeMusicError: null
         })
+        void get().syncYouTubeMusicFeed(true)
         return true
       } else {
         set({
@@ -422,7 +446,72 @@ export const useStreamingAccountsStore = create<StreamingAccountsState>((set, ge
       youtubeMusicConnected: false,
       youtubeMusicSapisid: null,
       youtubeMusicOauthToken: null,
-      youtubeMusicError: null
+      youtubeMusicError: null,
+      youtubeMusicAccount: null,
+      youtubeMusicSyncState: {
+        overallStatus: 'idle',
+        currentOperation: '',
+        lastSyncedAt: null,
+        authenticated: false,
+        account: null,
+        shelvesCount: 0,
+        historyCount: 0,
+        playlistsCount: 0,
+        likedSongsCount: 0,
+        error: null
+      }
     })
+  },
+
+  refreshYouTubeMusicSyncState: async () => {
+    if (!window.electronAPI?.getYouTubeMusicSyncState) return
+    try {
+      const state = await window.electronAPI.getYouTubeMusicSyncState()
+      if (state) {
+        set({
+          youtubeMusicSyncState: state,
+          youtubeMusicAccount: state.account ?? null
+        })
+      }
+    } catch {}
+  },
+
+  syncYouTubeMusicFeed: async (force = true) => {
+    if (!window.electronAPI?.syncYouTubeMusicFeed) {
+      return false
+    }
+    set((state) => ({
+      youtubeMusicError: null,
+      youtubeMusicSyncState: {
+        ...state.youtubeMusicSyncState,
+        overallStatus: 'syncing',
+        currentOperation: 'Syncing YouTube Music feed',
+        error: null
+      }
+    }))
+    try {
+      const snapshot = await window.electronAPI.syncYouTubeMusicFeed({ force })
+      if (snapshot?.syncState) {
+        set({
+          youtubeMusicAccount: snapshot.account ?? snapshot.syncState.account ?? null,
+          youtubeMusicSyncState: snapshot.syncState
+        })
+        return true
+      }
+      await get().refreshYouTubeMusicSyncState()
+      return true
+    } catch (err: any) {
+      const message = err?.message || 'Failed to sync YouTube Music feed.'
+      set((state) => ({
+        youtubeMusicError: message,
+        youtubeMusicSyncState: {
+          ...state.youtubeMusicSyncState,
+          overallStatus: 'error',
+          currentOperation: '',
+          error: message
+        }
+      }))
+      return false
+    }
   }
 }))

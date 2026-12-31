@@ -30,6 +30,105 @@ export interface YouTubeMusicAuthResult {
   error?: string
 }
 
+export interface YouTubeMusicAccountInfo {
+  name: string
+  email?: string | null
+  channelHandle?: string | null
+  thumbnailUrl?: string | null
+  dataSyncId?: string | null
+}
+
+export interface YouTubeMusicChipEndpoint {
+  browseId: string
+  params?: string
+}
+
+export interface YouTubeMusicFeedChip {
+  title: string
+  endpoint?: YouTubeMusicChipEndpoint
+  deselectEndpoint?: YouTubeMusicChipEndpoint
+}
+
+export type YouTubeMusicFeedItemType = 'song' | 'video' | 'album' | 'playlist' | 'artist'
+
+export interface YouTubeMusicFeedItem {
+  videoId: string
+  browseId?: string
+  playlistId?: string
+  itemType?: YouTubeMusicFeedItemType
+  title: string
+  artist: string
+  album?: string
+  duration?: number
+  explicit?: boolean
+  thumbnailUrl: string
+}
+
+export interface YouTubeMusicFeedShelf {
+  title: string
+  strapline?: string
+  thumbnailUrl?: string
+  endpoint?: YouTubeMusicChipEndpoint
+  layout?: 'hero' | 'compact' | 'list' | 'video'
+  items: YouTubeMusicFeedItem[]
+}
+
+export interface YouTubeMusicFeedRequest {
+  mood?: string
+  continuation?: string
+  browseId?: string
+  params?: string
+  forceRefresh?: boolean
+}
+
+export interface YouTubeMusicFeedResponse {
+  shelves: YouTubeMusicFeedShelf[]
+  categories: string[]
+  chips?: YouTubeMusicFeedChip[]
+  continuation?: string | null
+  backgroundUrl?: string | null
+  syncedAt?: number
+  fromCache?: boolean
+}
+
+export interface YouTubeMusicHistorySection {
+  title: string
+  songs: YouTubeMusicFeedItem[]
+}
+
+export interface YouTubeMusicExploreMood {
+  title: string
+  stripeColor?: number
+  endpoint: YouTubeMusicChipEndpoint
+}
+
+export type YouTubeMusicSyncStatus = 'idle' | 'syncing' | 'completed' | 'error'
+
+export interface YouTubeMusicFeedSyncState {
+  overallStatus: YouTubeMusicSyncStatus
+  currentOperation: string
+  lastSyncedAt: number | null
+  authenticated: boolean
+  account: YouTubeMusicAccountInfo | null
+  shelvesCount: number
+  historyCount: number
+  playlistsCount: number
+  likedSongsCount: number
+  error?: string | null
+}
+
+export interface YouTubeMusicFeedSyncSnapshot {
+  account: YouTubeMusicAccountInfo | null
+  homeFeed: YouTubeMusicFeedResponse
+  listenAgain: YouTubeMusicFeedShelf | null
+  history: YouTubeMusicHistorySection[]
+  accountPlaylists: YouTubeMusicFeedItem[]
+  likedSongs: YouTubeMusicFeedItem[]
+  exploreMoods: YouTubeMusicExploreMood[]
+  syncedAt: number
+  syncState: YouTubeMusicFeedSyncState
+}
+
 export type RemoteLoadStage = 'downloading' | 'streaming' | 'complete' | 'failed'
 
 export interface RemoteAudioLoadProgress {

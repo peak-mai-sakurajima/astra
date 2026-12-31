@@ -1,20 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { usePlayerStore } from '../../stores/playerStore'
+import { useStreamingAccountsStore } from '../../stores/streamingAccountsStore'
 import type { Track } from '../../types/audio'
+import type {
+  YouTubeMusicAccountInfo,
+  YouTubeMusicFeedChip,
+  YouTubeMusicFeedItem,
+  YouTubeMusicFeedResponse,
+  YouTubeMusicFeedShelf,
+  YouTubeMusicFeedSyncSnapshot
+} from '../../../types/remoteStream'
 
-interface FeedItem {
-  videoId: string
-  title: string
-  artist: string
-  album?: string
-  thumbnailUrl: string
-}
-
-interface FeedShelf {
-  title: string
-  strapline?: string
-  items: FeedItem[]
-}
+type FeedItem = YouTubeMusicFeedItem
+type FeedShelf = YouTubeMusicFeedShelf
 
 const DEFAULT_MOOD_CHIPS = [
   'All',
@@ -202,11 +200,23 @@ function getShelfIcon(title: string) {
 export default function HomeAlgorithmicFeed() {
   const [selectedMood, setSelectedMood] = useState('All')
   const [categories, setCategories] = useState<string[]>(DEFAULT_MOOD_CHIPS)
+  const [chips, setChips] = useState<YouTubeMusicFeedChip[]>([])
   const [shelves, setShelves] = useState<FeedShelf[]>([])
+  const [listenAgainShelf, setListenAgainShelf] = useState<FeedShelf | null>(null)
+  const [playlistShelf, setPlaylistShelf] = useState<FeedShelf | null>(null)
+  const [likedShelf, setLikedShelf] = useState<FeedShelf | null>(null)
+  const [historyShelf, setHistoryShelf] = useState<FeedShelf | null>(null)
+  const [continuation, setContinuation] = useState<string | null>(null)
+  const [backgroundUrl, setBackgroundUrl] = useState<string | null>(null)
+  const [syncedAt, setSyncedAt] = useState<number | null>(null)
+  const [account, setAccount] = useState<YouTubeMusicAccountInfo | null>(null)
   const [isLoading, setIsLoading] = useState(true)
+  const [isLoadingMore, setIsLoadingMore] = useState(false)
+  const [isSyncing, setIsSyncing] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [playingVideoId, setPlayingVideoId] = useState<string | null>(null)
 
+  const youtubeMusicConnected = useStreamingAccountsStore((s) => s.youtubeMusicConnected)
   const currentTrack = usePlayerStore((s) => s.currentTrack)
   const playbackState = usePlayerStore((s) => s.playbackState)
   const startPlaybackContext = usePlayerStore((s) => s.startPlaybackContext)
@@ -217,32 +227,107 @@ export default function HomeAlgorithmicFeed() {
   const feedRequestIdRef = useRef(0)
   const shelfRowRefs = useRef<Map<number, HTMLDivElement>>(new Map())
 
-  const loadFeed = useCallback(async (mood?: string) => {
+  const mergeUniqueCategories = (incoming: string[]) => {
+    const seen = new Set<string>()
+    const unique: string[] = []
+    for (const chip of ['All', ...incoming, ...DEFAULT_MOOD_CHIPS]) {
+      const trimmed = chip.trim()
+      if (!trimmed) continue
+      const canonical = trimmed.toLowerCase() === 'energise' ? 'energize' : trimmed.toLowerCase()
+      if (seen.has(canonical)) continue
+      seen.add(canonical)
+      unique.push(trimmed)
+    }
+    return unique
+  }
+
+  const applySyncSnapshot = useCallback((snapshot: YouTubeMusicFeedSyncSnapshot | null) => {
+    if (!snapshot) return
+    setAccount(snapshot.account ?? null)
+    setSyncedAt(snapshot.syncedAt ?? null)
+    if (snapshot.homeFeed) {
+      setShelves(Array.isArray(snapshot.homeFeed.shelves) ? snapshot.homeFeed.shelves : [])
+      setContinuation(snapshot.homeFeed.continuation ?? null)
+      setBackgroundUrl(snapshot.homeFeed.backgroundUrl ?? null)
+      if (Array.isArray(snapshot.homeFeed.chips)) {
+        setChips(snapshot.homeFeed.chips)
+      }
+      if (Array.isArray(snapshot.homeFeed.categories) && snapshot.homeFeed.categories.length > 0) {
+        setCategories(mergeUniqueCategories(snapshot.homeFeed.categories))
+      }
+    }
+    setListenAgainShelf(snapshot.listenAgain ?? null)
+    if (Array.isArray(snapshot.accountPlaylists) && snapshot.accountPlaylists.length > 0) {
+      setPlaylistShelf({
+        title: snapshot.account?.name ? `${snapshot.account.name}'s Playlists` : 'Your YouTube Playlists',
+        strapline: 'Synced from account',
+        layout: 'compact',
+        items: snapshot.accountPlaylists
+      })
+    } else {
+      setPlaylistShelf(null)
+    }
+    if (Array.isArray(snapshot.likedSongs) && snapshot.likedSongs.length > 0) {
+      setLikedShelf({
+        title: 'Liked Songs',
+        strapline: 'Synced from YouTube Music',
+        layout: 'list',
+        items: snapshot.likedSongs.slice(0, 24)
+      })
+    } else {
+      setLikedShelf(null)
+    }
+    const historySongs = Array.isArray(snapshot.history)
+      ? snapshot.history.flatMap((sec) => sec.songs).slice(0, 24)
+      : []
+    if (historySongs.length > 0) {
+      setHistoryShelf({
+        title: 'Recently Played on YouTube Music',
+        strapline: snapshot.history[0]?.title || 'History',
+        layout: 'compact',
+        items: historySongs
+      })
+    } else {
+      setHistoryShelf(null)
+    }
+  }, [])
+
+  const loadFeed = useCallback(async (mood?: string, forceRefresh = false) => {
     const requestId = ++feedRequestIdRef.current
     setIsLoading(true)
     setError(null)
     try {
-      const feedMood = mood && mood !== 'All' ? mood : undefined
-      const data = await window.electronAPI.getYouTubeMusicFeed(feedMood ? { mood: feedMood } : undefined)
+      const normalizedMood = mood && mood !== 'All' ? mood : undefined
+      const matchedChip = normalizedMood
+        ? chips.find((chip) => chip.title.trim().toLowerCase() === normalizedMood.toLowerCase())
+        : undefined
+      const params = matchedChip?.endpoint
+        ? {
+            mood: normalizedMood,
+            browseId: matchedChip.endpoint.browseId,
+            params: matchedChip.endpoint.params,
+            forceRefresh
+          }
+        : normalizedMood
+          ? { mood: normalizedMood, forceRefresh }
+          : { forceRefresh }
+      const data: YouTubeMusicFeedResponse = await window.electronAPI.getYouTubeMusicFeed(params)
       if (requestId !== feedRequestIdRef.current) return
 
       if (data && Array.isArray(data.shelves)) {
         setShelves(data.shelves)
+        setContinuation(data.continuation ?? null)
+        setBackgroundUrl(data.backgroundUrl ?? null)
+        if (typeof data.syncedAt === 'number') setSyncedAt(data.syncedAt)
+        if (!normalizedMood && Array.isArray(data.chips) && data.chips.length > 0) {
+          setChips(data.chips)
+        }
         if (Array.isArray(data.categories) && data.categories.length > 0) {
-          const seen = new Set<string>()
-          const unique: string[] = []
-          for (const chip of ['All', ...data.categories, ...DEFAULT_MOOD_CHIPS]) {
-            const trimmed = chip.trim()
-            if (!trimmed) continue
-            const canonical = trimmed.toLowerCase() === 'energise' ? 'energize' : trimmed.toLowerCase()
-            if (seen.has(canonical)) continue
-            seen.add(canonical)
-            unique.push(trimmed)
-          }
-          setCategories(unique)
+          setCategories(mergeUniqueCategories(data.categories))
         }
       } else {
         setShelves([])
+        setContinuation(null)
       }
     } catch (err) {
       if (requestId !== feedRequestIdRef.current) return
@@ -252,11 +337,81 @@ export default function HomeAlgorithmicFeed() {
         setIsLoading(false)
       }
     }
-  }, [])
+  }, [chips])
+
+  const handleSyncFeed = useCallback(async (force = true) => {
+    if (!window.electronAPI?.syncYouTubeMusicFeed) {
+      await loadFeed(selectedMood, true)
+      return
+    }
+    setIsSyncing(true)
+    setError(null)
+    try {
+      const snapshot = await window.electronAPI.syncYouTubeMusicFeed({ force })
+      applySyncSnapshot(snapshot)
+      setSelectedMood('All')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not sync YouTube Music feed.')
+    } finally {
+      setIsSyncing(false)
+      setIsLoading(false)
+    }
+  }, [applySyncSnapshot, loadFeed, selectedMood])
+
+  const handleLoadMore = useCallback(async () => {
+    if (!continuation || isLoadingMore) return
+    const currentToken = continuation
+    setIsLoadingMore(true)
+    try {
+      const data: YouTubeMusicFeedResponse = await window.electronAPI.getYouTubeMusicFeed({ continuation: currentToken })
+      if (data && Array.isArray(data.shelves) && data.shelves.length > 0) {
+        setShelves((prev) => {
+          const seen = new Set(prev.map((s) => s.title.trim().toLowerCase()))
+          const additions = data.shelves.filter((s) => !seen.has(s.title.trim().toLowerCase()))
+          return [...prev, ...additions]
+        })
+        const nextToken = data.continuation && data.continuation !== currentToken ? data.continuation : null
+        setContinuation(nextToken)
+      } else {
+        setContinuation(null)
+      }
+    } catch {
+      setContinuation(null)
+    } finally {
+      setIsLoadingMore(false)
+    }
+  }, [continuation, isLoadingMore])
 
   useEffect(() => {
-    void loadFeed(selectedMood)
-  }, [loadFeed, selectedMood])
+    let active = true
+    const boot = async () => {
+      if (selectedMood === 'All') {
+        try {
+          const cached = await window.electronAPI.getYouTubeMusicCachedFeed?.()
+          if (active && cached?.homeFeed?.shelves?.length > 0) {
+            applySyncSnapshot(cached)
+            setIsLoading(false)
+            // Background refresh if older than cooldown
+            if (!cached.syncedAt || Date.now() - cached.syncedAt > 5 * 60 * 1000) {
+              void handleSyncFeed(false)
+            }
+            return
+          }
+        } catch {}
+        if (active) {
+          void handleSyncFeed(false)
+          return
+        }
+      }
+      if (active) {
+        void loadFeed(selectedMood)
+      }
+    }
+    void boot()
+    return () => {
+      active = false
+    }
+  }, [selectedMood, youtubeMusicConnected])
 
   useEffect(() => {
     return () => {
@@ -291,12 +446,48 @@ export default function HomeAlgorithmicFeed() {
 
   const handlePlayItem = async (item: FeedItem, shelf: FeedShelf) => {
     setPlayingVideoId(item.videoId)
-    const allTracksInShelf = shelf.items.map(itemToTrack)
-    const startIndex = shelf.items.findIndex((it) => it.videoId === item.videoId)
-    await startPlaybackContext(allTracksInShelf, startIndex >= 0 ? startIndex : 0, {
-      contextLabel: shelf.title
-    })
-    setPlayingVideoId(null)
+    try {
+      if (item.itemType === 'playlist' && (item.playlistId || item.browseId)) {
+        const pid = (item.playlistId || item.browseId || '').replace(/^VL/, '')
+        const playlistSongs = await window.electronAPI.getYouTubeMusicPlaylist(pid)
+        if (Array.isArray(playlistSongs) && playlistSongs.length > 0) {
+          const tracks = playlistSongs.map((s: any) => itemToTrack({
+            videoId: s.videoId,
+            title: s.title,
+            artist: s.artist,
+            album: s.album || item.title,
+            duration: s.duration,
+            thumbnailUrl: s.thumbnailUrl || item.thumbnailUrl
+          }))
+          await startPlaybackContext(tracks, 0, { contextLabel: item.title })
+          return
+        }
+      }
+      if (item.itemType === 'album' && item.browseId) {
+        const catalog = await window.electronAPI.searchYouTubeMusic(`${item.title} ${item.artist}`.trim())
+        if (Array.isArray(catalog) && catalog.length > 0) {
+          const tracks = catalog.map((s: any) => itemToTrack({
+            videoId: s.videoId,
+            title: s.title,
+            artist: s.artist,
+            album: s.album || item.title,
+            duration: s.duration,
+            thumbnailUrl: s.thumbnailUrl || item.thumbnailUrl
+          }))
+          await startPlaybackContext(tracks, 0, { contextLabel: item.title })
+          return
+        }
+      }
+      const playableItems = shelf.items.filter((it) => it.itemType !== 'playlist' && it.itemType !== 'album' && it.itemType !== 'artist')
+      const sourceItems = playableItems.length > 0 ? playableItems : [item]
+      const allTracksInShelf = sourceItems.map(itemToTrack)
+      const startIndex = sourceItems.findIndex((it) => it.videoId === item.videoId)
+      await startPlaybackContext(allTracksInShelf, startIndex >= 0 ? startIndex : 0, {
+        contextLabel: shelf.title
+      })
+    } finally {
+      setPlayingVideoId(null)
+    }
   }
 
   const handleTogglePlayItem = async (item: FeedItem, shelf: FeedShelf) => {
@@ -330,28 +521,69 @@ export default function HomeAlgorithmicFeed() {
     rowEl.scrollBy({ left: scrollAmount, behavior: 'smooth' })
   }
 
+  const displayedShelves: FeedShelf[] = selectedMood === 'All'
+    ? [
+        ...(listenAgainShelf ? [listenAgainShelf] : []),
+        ...(playlistShelf ? [playlistShelf] : []),
+        ...(likedShelf ? [likedShelf] : []),
+        ...(historyShelf ? [historyShelf] : []),
+        ...shelves
+      ]
+    : shelves
+
   return (
-    <section className="home-algorithmic-feed" aria-label="Algorithmic Recommendations & Mixes">
+    <section className="home-algorithmic-feed" aria-label="Algorithmic Recommendations & Mixes" style={{ position: 'relative' }}>
+      {backgroundUrl && (
+        <div
+          aria-hidden="true"
+          style={{
+            position: 'absolute',
+            inset: '-16px -16px auto -16px',
+            height: '220px',
+            backgroundImage: `linear-gradient(to bottom, rgba(10, 12, 18, 0.35), rgba(10, 12, 18, 0.92)), url(${backgroundUrl})`,
+            backgroundSize: 'cover',
+            backgroundPosition: 'center top',
+            borderRadius: '14px',
+            pointerEvents: 'none',
+            opacity: 0.45,
+            zIndex: 0
+          }}
+        />
+      )}
+
       {/* Feed Header */}
-      <div className="home-feed-header">
+      <div className="home-feed-header" style={{ position: 'relative', zIndex: 1 }}>
         <div className="home-feed-title-group">
           <div className="home-feed-eyebrow">
             <span className="home-feed-pulse-indicator" aria-hidden="true" />
-            <span>Algorithmic Audio Engine</span>
+            <span>YouTube Music Feed Sync</span>
+            {account && (
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', marginLeft: '6px', opacity: 0.85, textTransform: 'none', letterSpacing: 0 }}>
+                {account.thumbnailUrl && (
+                  <img src={account.thumbnailUrl} alt="" style={{ width: 15, height: 15, borderRadius: '50%', objectFit: 'cover' }} />
+                )}
+                <span>{account.name}</span>
+              </span>
+            )}
           </div>
           <h2 className="home-feed-heading">Dynamic Mood & Recommendations</h2>
+          {syncedAt && (
+            <span style={{ fontSize: '11px', opacity: 0.55 }}>
+              Synced {new Date(syncedAt).toLocaleTimeString()}
+            </span>
+          )}
         </div>
 
         <button
           type="button"
           className="home-feed-refresh-btn"
-          onClick={() => void loadFeed(selectedMood)}
-          disabled={isLoading}
-          title="Refresh recommendations"
-          aria-label="Refresh recommendations"
+          onClick={() => void (selectedMood === 'All' ? handleSyncFeed(true) : loadFeed(selectedMood, true))}
+          disabled={isLoading || isSyncing}
+          title="Sync YouTube Music feed"
+          aria-label="Sync YouTube Music feed"
         >
           <svg
-            className={isLoading ? 'home-feed-spin-icon' : ''}
+            className={(isLoading || isSyncing) ? 'home-feed-spin-icon' : ''}
             width="14"
             height="14"
             viewBox="0 0 24 24"
@@ -362,7 +594,7 @@ export default function HomeAlgorithmicFeed() {
           >
             <path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67" />
           </svg>
-          <span>Refresh</span>
+          <span>{isSyncing ? 'Syncing...' : 'Sync Feed'}</span>
         </button>
       </div>
 
@@ -418,7 +650,7 @@ export default function HomeAlgorithmicFeed() {
       )}
 
       {/* Error state */}
-      {error && shelves.length === 0 && (
+      {error && displayedShelves.length === 0 && (
         <div className="home-feed-error" role="alert">
           <div className="home-feed-error-icon">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
@@ -437,9 +669,9 @@ export default function HomeAlgorithmicFeed() {
       )}
 
       {/* Shelves Carousel Racks */}
-      {shelves.length > 0 && (
-        <div className="home-feed-shelves">
-          {shelves.map((shelf, shelfIdx) => (
+      {displayedShelves.length > 0 && (
+        <div className="home-feed-shelves" style={{ position: 'relative', zIndex: 1 }}>
+          {displayedShelves.map((shelf, shelfIdx) => (
             <div key={`${shelf.title}-${shelfIdx}`} className="home-feed-shelf">
               <div className="home-feed-shelf-header">
                 <div className="home-feed-shelf-title-wrap">
@@ -624,6 +856,18 @@ export default function HomeAlgorithmicFeed() {
               </div>
             </div>
           ))}
+          {continuation && (
+            <div style={{ display: 'flex', justifyContent: 'center', marginTop: '12px' }}>
+              <button
+                type="button"
+                className="home-feed-refresh-btn"
+                onClick={() => void handleLoadMore()}
+                disabled={isLoadingMore}
+              >
+                {isLoadingMore ? 'Loading more...' : 'Load More Recommendations'}
+              </button>
+            </div>
+          )}
         </div>
       )}
     </section>

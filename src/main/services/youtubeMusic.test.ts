@@ -998,3 +998,459 @@ test('YouTubeMusicService closed-loop algorithm feedback dispatches stats beacon
   }
 })
 
+test('parseRetryAfterMs and normalizeDataSyncId handle Convx edge cases', async () => {
+  const { parseRetryAfterMs, normalizeDataSyncId } = await import('./youtubeMusic.ts')
+  assert.equal(parseRetryAfterMs('5'), 5000)
+  assert.equal(parseRetryAfterMs('0'), 0)
+  assert.equal(parseRetryAfterMs('-3'), null)
+  assert.equal(parseRetryAfterMs('not-a-date'), null)
+  const futureDate = new Date(Date.now() + 10_000).toUTCString()
+  const delta = parseRetryAfterMs(futureDate)
+  assert.ok(delta !== null && delta >= 0 && delta <= 12_000)
+
+  assert.equal(normalizeDataSyncId('123456789||987654321'), '123456789')
+  assert.equal(normalizeDataSyncId('  abc  '), 'abc')
+  assert.equal(normalizeDataSyncId('null'), null)
+  assert.equal(normalizeDataSyncId(''), null)
+  assert.equal(normalizeDataSyncId(null), null)
+})
+
+test('YouTubeMusicService parses Convx card shelf, multi-row items, continuation tokens, and prevents continuation loops', async () => {
+  const service = new YouTubeMusicService()
+  service.authenticateWithSessionCookie('test_sapisid_convx')
+  const originalFetch = globalThis.fetch
+
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    const body = init?.body && typeof init.body === 'string' ? JSON.parse(init.body) : {}
+    if (!body.continuation) {
+      return new Response(JSON.stringify({
+        background: {
+          musicThumbnailRenderer: {
+            thumbnail: { thumbnails: [{ url: '//example.com/bg.jpg' }] }
+          }
+        },
+        contents: {
+          singleColumnBrowseResultsRenderer: {
+            tabs: [{
+              tabRenderer: {
+                content: {
+                  sectionListRenderer: {
+                    continuations: [{ nextContinuationData: { continuation: 'CONT_TOKEN_1' } }],
+                    header: {
+                      chipCloudRenderer: {
+                        chips: [{
+                          chipCloudChipRenderer: {
+                            text: { runs: [{ text: 'Focus' }] },
+                            navigationEndpoint: { browseEndpoint: { browseId: 'FEmusic_home', params: 'FOCUS_PARAMS' } }
+                          }
+                        }]
+                      }
+                    },
+                    contents: [
+                      {
+                        musicCardShelfRenderer: {
+                          header: { musicCardShelfHeaderBasicRenderer: { title: { runs: [{ text: 'Spotlight Pick' }] } } },
+                          subtitle: { runs: [{ text: 'Featured' }] },
+                          contents: [{
+                            musicResponsiveListItemRenderer: {
+                              videoId: 'cardVid0001',
+                              flexColumns: [
+                                { musicResponsiveListItemFlexColumnRenderer: { text: { runs: [{ text: 'Card Song' }] } } },
+                                { musicResponsiveListItemFlexColumnRenderer: { text: { runs: [{ text: 'Card Artist' }] } } }
+                              ],
+                              badges: [{ musicInlineBadgeRenderer: { icon: { iconType: 'MUSIC_EXPLICIT_BADGE' } } }],
+                              fixedColumns: [{ musicResponsiveListItemFixedColumnRenderer: { text: { runs: [{ text: '4:05' }] } } }]
+                            }
+                          }]
+                        }
+                      },
+                      {
+                        itemSectionRenderer: {
+                          contents: [{
+                            musicShelfRenderer: {
+                              title: { runs: [{ text: 'Nested Shelf' }] },
+                              contents: [{
+                                musicMultiRowListItemRenderer: {
+                                  navigationEndpoint: { watchEndpoint: { videoId: 'multiVid002' } },
+                                  title: { runs: [{ text: 'Nested Song' }] },
+                                  subtitle: { runs: [{ text: 'Nested Artist' }] }
+                                }
+                              }]
+                            }
+                          }]
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            }]
+          }
+        }
+      }), { status: 200 })
+    }
+
+    // Echo same continuation token to verify loop protection clears it
+    return new Response(JSON.stringify({
+      continuationContents: {
+        sectionListContinuation: {
+          continuations: [{ nextContinuationData: { continuation: 'CONT_TOKEN_1' } }],
+          contents: [{
+            musicCarouselShelfRenderer: {
+              header: { musicCarouselShelfBasicHeaderRenderer: { title: { runs: [{ text: 'Page 2 Shelf' }] } } },
+              contents: [{
+                musicTwoRowItemRenderer: {
+                  title: { runs: [{ text: 'My Playlist' }] },
+                  subtitle: { runs: [{ text: 'User' }] },
+                  navigationEndpoint: { browseEndpoint: { browseId: 'VLPLabc123' } }
+                }
+              }]
+            }
+          }]
+        }
+      }
+    }), { status: 200 })
+  }) as unknown as typeof fetch
+
+  try {
+    const first = await service.getHomeFeed({ mood: 'All' })
+    assert.equal(first.backgroundUrl, 'https://example.com/bg.jpg')
+    assert.equal(first.continuation, 'CONT_TOKEN_1')
+    assert.equal(first.chips?.[0]?.endpoint?.params, 'FOCUS_PARAMS')
+    assert.equal(first.shelves.length, 2)
+    assert.equal(first.shelves[0].title, 'Spotlight Pick')
+    assert.equal(first.shelves[0].items[0].explicit, true)
+    assert.equal(first.shelves[0].items[0].duration, 245)
+    assert.equal(first.shelves[1].title, 'Nested Shelf')
+    assert.equal(first.shelves[1].items[0].videoId, 'multiVid002')
+
+    const second = await service.getHomeFeed({ continuation: 'CONT_TOKEN_1' })
+    assert.equal(second.shelves.length, 1)
+    assert.equal(second.shelves[0].items[0].itemType, 'playlist')
+    assert.equal(second.shelves[0].items[0].playlistId, 'PLabc123')
+    assert.equal(second.continuation, null, 'Echoed continuation token must be cleared to prevent infinite loops')
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('YouTubeMusicService syncFeed merges new releases, fetches account/history/playlists/liked/explore, persists, respects cooldown, and clears on disconnect', async () => {
+  const service = new YouTubeMusicService()
+  service.authenticateWithSessionCookie('test_sapisid_sync')
+  let persistedCount = 0
+  let savedSnapshot: any = null
+  let homeCalls = 0
+  const originalFetch = globalThis.fetch
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input)
+    const body = init?.body && typeof init.body === 'string' ? JSON.parse(init.body) : {}
+
+    if (url.includes('/sw.js_data')) {
+      return new Response(")]}'\n[[null,null,[\"CgtVISITOR123\"]]]", { status: 200 })
+    }
+    if (url.includes('/account/account_menu')) {
+      return new Response(JSON.stringify({
+        actions: [{
+          openPopupAction: {
+            popup: {
+              multiPageMenuRenderer: {
+                header: {
+                  activeAccountHeaderRenderer: {
+                    accountName: { runs: [{ text: 'Astra Listener' }] },
+                    channelHandle: { simpleText: '@astra' },
+                    accountPhoto: { thumbnails: [{ url: 'https://example.com/avatar.jpg' }] }
+                  }
+                }
+              }
+            }
+          }
+        }]
+      }), { status: 200 })
+    }
+    if (url.includes('/getAccountSwitcherEndpoint')) {
+      return new Response(")]}'\n" + JSON.stringify({
+        code: 'SUCCESS',
+        data: {
+          contents: [{
+            accountSectionListRenderer: {
+              contents: [{
+                accountItemSectionRenderer: {
+                  contents: [{
+                    accountItem: {
+                      accountName: { simpleText: 'Astra Listener' },
+                      serviceEndpoint: {
+                        selectActiveIdentityEndpoint: {
+                          supportedTokens: [{ datasyncIdToken: { datasyncIdToken: 'SYNC_USER_99||SECOND_ID' } }]
+                        }
+                      }
+                    }
+                  }]
+                }
+              }]
+            }
+          }]
+        }
+      }), { status: 200 })
+    }
+    if (body.browseId === 'FEmusic_home') {
+      homeCalls++
+      return new Response(JSON.stringify({
+        contents: {
+          singleColumnBrowseResultsRenderer: {
+            tabs: [{
+              tabRenderer: {
+                content: {
+                  sectionListRenderer: {
+                    contents: [
+                      {
+                        musicCarouselShelfRenderer: {
+                          header: { musicCarouselShelfBasicHeaderRenderer: { title: { runs: [{ text: 'Listen again' }] } } },
+                          contents: [{
+                            musicResponsiveListItemRenderer: {
+                              playlistItemData: { videoId: 'laTrack0001' },
+                              flexColumns: [
+                                { musicResponsiveListItemFlexColumnRenderer: { text: { runs: [{ text: 'Replay Hit' }] } } },
+                                { musicResponsiveListItemFlexColumnRenderer: { text: { runs: [{ text: 'Replay Artist' }] } } }
+                              ]
+                            }
+                          }]
+                        }
+                      },
+                      {
+                        musicCarouselShelfRenderer: {
+                          header: { musicCarouselShelfBasicHeaderRenderer: { title: { runs: [{ text: 'Quick picks' }] } } },
+                          contents: [{
+                            musicResponsiveListItemRenderer: {
+                              playlistItemData: { videoId: 'qpTrack0001' },
+                              flexColumns: [
+                                { musicResponsiveListItemFlexColumnRenderer: { text: { runs: [{ text: 'Quick Hit' }] } } },
+                                { musicResponsiveListItemFlexColumnRenderer: { text: { runs: [{ text: 'Quick Artist' }] } } }
+                              ]
+                            }
+                          }]
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            }]
+          }
+        }
+      }), { status: 200 })
+    }
+    if (body.browseId === 'FEmusic_new_releases') {
+      return new Response(JSON.stringify({
+        contents: {
+          singleColumnBrowseResultsRenderer: {
+            tabs: [{
+              tabRenderer: {
+                content: {
+                  sectionListRenderer: {
+                    contents: [
+                      // Duplicate title (case-insensitive) should be deduped
+                      {
+                        musicCarouselShelfRenderer: {
+                          header: { musicCarouselShelfBasicHeaderRenderer: { title: { runs: [{ text: 'QUICK PICKS' }] } } },
+                          contents: [{
+                            musicResponsiveListItemRenderer: {
+                              playlistItemData: { videoId: 'dupTrack001' },
+                              flexColumns: [{ musicResponsiveListItemFlexColumnRenderer: { text: { runs: [{ text: 'Dup' }] } } }]
+                            }
+                          }]
+                        }
+                      },
+                      {
+                        musicCarouselShelfRenderer: {
+                          header: { musicCarouselShelfBasicHeaderRenderer: { title: { runs: [{ text: 'New Albums' }] } } },
+                          contents: [{
+                            musicTwoRowItemRenderer: {
+                              title: { runs: [{ text: 'Fresh LP' }] },
+                              subtitle: { runs: [{ text: 'Album' }, { text: ' • ' }, { text: 'Fresh Artist' }] },
+                              navigationEndpoint: { browseEndpoint: { browseId: 'MPREb_fresh' } }
+                            }
+                          }]
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            }]
+          }
+        }
+      }), { status: 200 })
+    }
+    if (body.browseId === 'FEmusic_history') {
+      return new Response(JSON.stringify({
+        contents: {
+          singleColumnBrowseResultsRenderer: {
+            tabs: [{
+              tabRenderer: {
+                content: {
+                  sectionListRenderer: {
+                    contents: [{
+                      musicShelfRenderer: {
+                        title: { runs: [{ text: 'Today' }] },
+                        contents: [{
+                          musicResponsiveListItemRenderer: {
+                            videoId: 'histTrack01',
+                            flexColumns: [
+                              { musicResponsiveListItemFlexColumnRenderer: { text: { runs: [{ text: 'History Song' }] } } },
+                              { musicResponsiveListItemFlexColumnRenderer: { text: { runs: [{ text: 'History Artist' }] } } }
+                            ]
+                          }
+                        }]
+                      }
+                    }]
+                  }
+                }
+              }
+            }]
+          }
+        }
+      }), { status: 200 })
+    }
+    if (body.browseId === 'FEmusic_liked_playlists') {
+      return new Response(JSON.stringify({
+        contents: {
+          singleColumnBrowseResultsRenderer: {
+            tabs: [{
+              tabRenderer: {
+                content: {
+                  sectionListRenderer: {
+                    contents: [{
+                      gridRenderer: {
+                        items: [
+                          {
+                            musicTwoRowItemRenderer: {
+                              title: { runs: [{ text: 'Episodes for Later' }] },
+                              navigationEndpoint: { browseEndpoint: { browseId: 'VLSE' } }
+                            }
+                          },
+                          {
+                            musicTwoRowItemRenderer: {
+                              title: { runs: [{ text: 'Late Night Drives' }] },
+                              subtitle: { runs: [{ text: 'Astra Listener' }] },
+                              navigationEndpoint: { browseEndpoint: { browseId: 'VLPL_DRIVE_1' } }
+                            }
+                          }
+                        ]
+                      }
+                    }]
+                  }
+                }
+              }
+            }]
+          }
+        }
+      }), { status: 200 })
+    }
+    if (body.browseId === 'VLLM') {
+      return new Response(JSON.stringify({
+        contents: {
+          twoColumnBrowseResultsRenderer: {
+            secondaryContents: {
+              sectionListRenderer: {
+                contents: [{
+                  musicPlaylistShelfRenderer: {
+                    contents: [{
+                      musicResponsiveListItemRenderer: {
+                        playlistItemData: { videoId: 'likedVid001' },
+                        flexColumns: [
+                          { musicResponsiveListItemFlexColumnRenderer: { text: { runs: [{ text: 'Liked Song' }] } } },
+                          { musicResponsiveListItemFlexColumnRenderer: { text: { runs: [{ text: 'Liked Artist' }] } } }
+                        ]
+                      }
+                    }]
+                  }
+                }]
+              }
+            }
+          }
+        }
+      }), { status: 200 })
+    }
+    if (body.browseId === 'FEmusic_explore') {
+      return new Response(JSON.stringify({
+        contents: {
+          singleColumnBrowseResultsRenderer: {
+            tabs: [{
+              tabRenderer: {
+                content: {
+                  sectionListRenderer: {
+                    contents: [{
+                      musicCarouselShelfRenderer: {
+                        header: {
+                          musicCarouselShelfBasicHeaderRenderer: {
+                            moreContentButton: { buttonRenderer: { navigationEndpoint: { browseEndpoint: { browseId: 'FEmusic_moods_and_genres' } } } }
+                          }
+                        },
+                        contents: [{
+                          musicNavigationButtonRenderer: {
+                            buttonText: { runs: [{ text: 'Synthwave' }] },
+                            solid: { leftStripeColor: 0xff00aa },
+                            clickCommand: { browseEndpoint: { browseId: 'FEmusic_moods_and_genres_category', params: 'SYNTH_P' } }
+                          }
+                        }]
+                      }
+                    }]
+                  }
+                }
+              }
+            }]
+          }
+        }
+      }), { status: 200 })
+    }
+    return new Response('Not Found', { status: 404 })
+  }) as unknown as typeof fetch
+
+  try {
+    const snapshot = await service.syncFeed({
+      force: true,
+      onPersist: async (snap) => {
+        persistedCount++
+        savedSnapshot = snap
+      }
+    })
+
+    assert.equal(service.visitorData, 'CgtVISITOR123')
+    assert.equal(service.dataSyncId, 'SYNC_USER_99')
+    assert.equal(snapshot.account?.name, 'Astra Listener')
+    assert.equal(snapshot.listenAgain?.title, 'Listen again')
+    assert.equal(snapshot.homeFeed.shelves.length, 2, 'Duplicate QUICK PICKS must be deduped, leaving Quick picks + New Albums')
+    assert.equal(snapshot.homeFeed.shelves[1].title, 'New Albums')
+    assert.equal(snapshot.history.length, 1)
+    assert.equal(snapshot.history[0].songs[0].videoId, 'histTrack01')
+    assert.equal(snapshot.accountPlaylists.length, 1, 'SE system playlist must be excluded')
+    assert.equal(snapshot.accountPlaylists[0].playlistId, 'PL_DRIVE_1')
+    assert.equal(snapshot.likedSongs.length, 1)
+    assert.equal(snapshot.likedSongs[0].videoId, 'likedVid001')
+    assert.equal(snapshot.exploreMoods.length, 1)
+    assert.equal(snapshot.exploreMoods[0].title, 'Synthwave')
+    assert.equal(persistedCount, 1)
+    assert.ok(savedSnapshot)
+
+    // Non-forced auto-sync within cooldown must return cached snapshot without re-fetching
+    const cached = await service.syncFeed({ force: false })
+    assert.equal(homeCalls, 1)
+    assert.equal(cached.syncedAt, snapshot.syncedAt)
+
+    // Disconnect wipes auth + cached feed + account info
+    service.disconnect()
+    assert.equal(service.connected, false)
+    assert.equal(service.visitorData, null)
+    assert.equal(service.dataSyncId, null)
+    assert.equal(service.getCachedFeed(), null)
+
+    // Hydrate restores persisted snapshot cleanly
+    service.hydrateFeedCache(savedSnapshot)
+    assert.equal(service.getCachedFeed()?.account?.name, 'Astra Listener')
+    assert.equal(service.getSyncState().playlistsCount, 1)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+

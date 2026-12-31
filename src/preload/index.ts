@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer, webFrame } from 'electron'
 import type { NotchAPI } from '../types/notch'
+import type { JamewiAPI, JamewiPrefs, JamewiRuntimeState } from '../types/jamewi'
 import { join } from 'path'
 import { existsSync } from 'fs'
 import { readFile } from 'fs/promises'
@@ -1008,6 +1009,35 @@ contextBridge.exposeInMainWorld('electronAPI', {
     setSurface: bounds => ipcRenderer.send('notch:surface', bounds),
     setReducedMotion: reduced => ipcRenderer.send('notch:reducedMotion', reduced),
   } satisfies NotchAPI,
+  jamewi: {
+    getState: () => ipcRenderer.invoke('jamewi:getState') as Promise<JamewiRuntimeState>,
+    setPrefs: (prefs: Partial<JamewiPrefs>) => ipcRenderer.invoke('jamewi:setPrefs', prefs) as Promise<JamewiRuntimeState>,
+    toggle: () => ipcRenderer.invoke('jamewi:toggle') as Promise<JamewiRuntimeState>,
+    setMinimized: (minimized: boolean) => ipcRenderer.send('jamewi:setMinimized', minimized),
+    onState: (callback: (state: JamewiRuntimeState) => void) => {
+      const handler = (_: Electron.IpcRendererEvent, state: JamewiRuntimeState) => callback(state)
+      ipcRenderer.on('jamewi:state', handler)
+      return () => ipcRenderer.removeListener('jamewi:state', handler)
+    },
+    getSnapshot: () => ipcRenderer.invoke('jamewi:getSnapshot') as Promise<MiniPlayerSnapshot | null>,
+    getLyricsSnapshot: () => ipcRenderer.invoke('jamewi:getLyricsSnapshot') as Promise<LyricsPopoutSnapshot | null>,
+    publishLyricsSnapshot: (snapshot: LyricsPopoutSnapshot) => ipcRenderer.send('jamewi:publishLyricsSnapshot', snapshot),
+    onSnapshot: (callback: (snapshot: MiniPlayerSnapshot) => void) => {
+      const handler = (_: Electron.IpcRendererEvent, snapshot: MiniPlayerSnapshot) => callback(snapshot)
+      ipcRenderer.on('jamewi:snapshot', handler)
+      return () => ipcRenderer.removeListener('jamewi:snapshot', handler)
+    },
+    onLyricsSnapshot: (callback: (snapshot: LyricsPopoutSnapshot) => void) => {
+      const handler = (_: Electron.IpcRendererEvent, snapshot: LyricsPopoutSnapshot) => callback(snapshot)
+      ipcRenderer.on('jamewi:lyricsSnapshot', handler)
+      return () => ipcRenderer.removeListener('jamewi:lyricsSnapshot', handler)
+    },
+    sendCommand: (command: MiniPlayerCommand) => ipcRenderer.send('jamewi:command', command),
+    sendLyricsCommand: (command: LyricsPopoutCommand) => ipcRenderer.send('jamewi:lyricsCommand', command),
+    setInteractive: (interactive: boolean) => ipcRenderer.send('jamewi:setInteractive', interactive),
+    openAstra: () => ipcRenderer.send('jamewi:openAstra'),
+    ready: () => ipcRenderer.send('jamewi:ready'),
+  } satisfies JamewiAPI,
   miniPlayer: {
     open: () => ipcRenderer.invoke('mini-player:open'),
     close: () => ipcRenderer.invoke('mini-player:close'),
@@ -1666,8 +1696,22 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('cloud-sync:youtube-music-status') as Promise<any>,
   youtubeMusicDisconnect: () =>
     ipcRenderer.invoke('cloud-sync:youtube-music-disconnect') as Promise<any>,
-  getYouTubeMusicFeed: (params?: { mood?: string }) =>
+  getYouTubeMusicFeed: (params?: { mood?: string; continuation?: string; browseId?: string; params?: string; forceRefresh?: boolean }) =>
     ipcRenderer.invoke('cloud-sync:get-ytm-feed', params) as Promise<any>,
+  syncYouTubeMusicFeed: (params?: { force?: boolean }) =>
+    ipcRenderer.invoke('cloud-sync:ytm-sync-feed', params) as Promise<any>,
+  getYouTubeMusicCachedFeed: () =>
+    ipcRenderer.invoke('cloud-sync:ytm-get-cached-feed') as Promise<any>,
+  getYouTubeMusicSyncState: () =>
+    ipcRenderer.invoke('cloud-sync:ytm-get-sync-state') as Promise<any>,
+  getYouTubeMusicAccountInfo: () =>
+    ipcRenderer.invoke('cloud-sync:ytm-get-account-info') as Promise<any>,
+  getYouTubeMusicHistory: () =>
+    ipcRenderer.invoke('cloud-sync:ytm-get-history') as Promise<any[]>,
+  getYouTubeMusicAccountPlaylists: () =>
+    ipcRenderer.invoke('cloud-sync:ytm-get-account-playlists') as Promise<any[]>,
+  getYouTubeMusicLikedSongs: () =>
+    ipcRenderer.invoke('cloud-sync:ytm-get-liked-songs') as Promise<any[]>,
   searchYouTubeMusic: (query: string) =>
     ipcRenderer.invoke('cloud-sync:ytm-search', query) as Promise<any[]>,
   searchYouTubeMusicCatalog: (query: string) =>
@@ -2074,6 +2118,7 @@ declare global {
         onCommand: (callback: (command: TrayRendererCommand) => void) => () => void
       }
       notch: NotchAPI
+      jamewi: JamewiAPI
       miniPlayer: {
         open: () => Promise<void>
         close: () => Promise<void>
@@ -2398,7 +2443,14 @@ declare global {
       youtubeMusicAuth: (params: { sapisid?: string; cookieHeader?: string; accessToken?: string; refreshToken?: string; disconnect?: boolean }) => Promise<any>
       youtubeMusicStatus: () => Promise<any>
       youtubeMusicDisconnect: () => Promise<any>
-      getYouTubeMusicFeed: (params?: { mood?: string }) => Promise<any>
+      getYouTubeMusicFeed: (params?: { mood?: string; continuation?: string; browseId?: string; params?: string; forceRefresh?: boolean }) => Promise<any>
+      syncYouTubeMusicFeed: (params?: { force?: boolean }) => Promise<any>
+      getYouTubeMusicCachedFeed: () => Promise<any>
+      getYouTubeMusicSyncState: () => Promise<any>
+      getYouTubeMusicAccountInfo: () => Promise<any>
+      getYouTubeMusicHistory: () => Promise<any[]>
+      getYouTubeMusicAccountPlaylists: () => Promise<any[]>
+      getYouTubeMusicLikedSongs: () => Promise<any[]>
       searchYouTubeMusic: (query: string) => Promise<any[]>
       searchYouTubeMusicCatalog: (query: string) => Promise<{ songs: any[]; albums: any[]; artists: any[] }>
       getYouTubeMusicPlaylist: (playlistId: string) => Promise<any[]>

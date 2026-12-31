@@ -23,6 +23,7 @@ import EQResponsePreview from '../eq/EQResponsePreview'
 import AudioPipelineShelf from './AudioPipelineShelf'
 import TransportLyricsShelf from './TransportLyricsShelf'
 import { useLyricsPopoutStore } from '../../stores/lyricsPopoutStore'
+import { useJamewiStore } from '../../stores/jamewiStore'
 import { useSlowedReverbStore } from '../../stores/slowedReverbStore'
 import { useParallaxStore } from '../../stores/parallaxStore'
 import { resolveTransportInfoLine } from '../../utils/transportInfoLine'
@@ -273,6 +274,7 @@ export default function TransportBar() {
     setFullscreen
   } = useUIStore()
   const lyricsPopoutIsOpen = useLyricsPopoutStore((s) => s.windowState.isOpen)
+  const jamewiIsOpen = useJamewiStore((s) => s.state.isOpen)
   const eqEnabled = useEQStore((s) => s.enabled)
   const favorites = useLibraryStore((s) => s.favorites)
   const toggleFavorite = useLibraryStore((s) => s.toggleFavorite)
@@ -971,6 +973,20 @@ export default function TransportBar() {
             </svg>
           </button>
         </div>
+        <button
+          className={`transport-eq-btn ${jamewiIsOpen ? 'enabled active' : ''}`}
+          onClick={() => void window.electronAPI.jamewi?.toggle()}
+          title={jamewiIsOpen ? 'Hide JAMeWi Dynamic Island' : 'Show JAMeWi Dynamic Island'}
+          aria-label={jamewiIsOpen ? 'Hide JAMeWi Dynamic Island' : 'Show JAMeWi Dynamic Island'}
+          aria-pressed={jamewiIsOpen}
+          style={{ width: 38, minWidth: 38, padding: 0, justifyContent: 'center' }}
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+            <rect x="2" y="7" width="20" height="10" rx="5" />
+            <circle cx="7.5" cy="12" r="2" fill="currentColor" stroke="none" />
+            <line x1="12" y1="12" x2="17" y2="12" />
+          </svg>
+        </button>
 
         {/* EQ toggle button with mini curve */}
         <button

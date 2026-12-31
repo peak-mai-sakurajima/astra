@@ -17,13 +17,16 @@ export default function StreamingAccountsPanel({ hideHeader = false }: { hideHea
     youtubeMusicSapisid,
     youtubeMusicIsConnecting,
     youtubeMusicError,
+    youtubeMusicAccount,
+    youtubeMusicSyncState,
     init,
     connectAppleMusic,
     disconnectAppleMusic,
     matchLibrary,
     cancelMatch,
     connectYouTubeMusic,
-    disconnectYouTubeMusic
+    disconnectYouTubeMusic,
+    syncYouTubeMusicFeed
   } = useStreamingAccountsStore()
 
   const [ytmInput, setYtmInput] = useState('')
@@ -270,6 +273,27 @@ export default function StreamingAccountsPanel({ hideHeader = false }: { hideHea
 
             {youtubeMusicConnected ? (
               <>
+                {youtubeMusicAccount && (
+                  <div className="settings-field" style={{ marginBottom: '12px' }}>
+                    <span className="settings-field-label">Account</span>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                      {youtubeMusicAccount.thumbnailUrl && (
+                        <img
+                          src={youtubeMusicAccount.thumbnailUrl}
+                          alt=""
+                          style={{ width: 28, height: 28, borderRadius: '50%', objectFit: 'cover' }}
+                        />
+                      )}
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                        <span style={{ fontSize: '12px', fontWeight: 600 }}>{youtubeMusicAccount.name}</span>
+                        {youtubeMusicAccount.channelHandle && (
+                          <span style={{ fontSize: '11px', opacity: 0.65 }}>{youtubeMusicAccount.channelHandle}</span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
                 <div className="settings-field" style={{ marginBottom: '12px' }}>
                   <span className="settings-field-label">Active Session</span>
                   <span className="settings-chip settings-chip-mono" style={{ padding: '6px 10px', fontSize: '11px' }}>
@@ -277,7 +301,35 @@ export default function StreamingAccountsPanel({ hideHeader = false }: { hideHea
                   </span>
                 </div>
 
-                <div className="settings-inline-row" style={{ marginTop: '16px' }}>
+                <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginTop: '8px', fontSize: '11px' }}>
+                  <span className="settings-chip" style={{ fontSize: '11px', padding: '3px 8px' }}>
+                    Shelves: {youtubeMusicSyncState.shelvesCount}
+                  </span>
+                  <span className="settings-chip" style={{ fontSize: '11px', padding: '3px 8px' }}>
+                    History: {youtubeMusicSyncState.historyCount}
+                  </span>
+                  <span className="settings-chip" style={{ fontSize: '11px', padding: '3px 8px' }}>
+                    Playlists: {youtubeMusicSyncState.playlistsCount}
+                  </span>
+                  <span className="settings-chip" style={{ fontSize: '11px', padding: '3px 8px' }}>
+                    Liked: {youtubeMusicSyncState.likedSongsCount}
+                  </span>
+                  {youtubeMusicSyncState.lastSyncedAt && (
+                    <span className="settings-chip" style={{ fontSize: '11px', padding: '3px 8px', opacity: 0.75 }}>
+                      Synced {new Date(youtubeMusicSyncState.lastSyncedAt).toLocaleTimeString()}
+                    </span>
+                  )}
+                </div>
+
+                <div className="settings-inline-row" style={{ display: 'flex', gap: '8px', marginTop: '16px', flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className="settings-btn settings-btn-primary"
+                    disabled={youtubeMusicSyncState.overallStatus === 'syncing'}
+                    onClick={() => void syncYouTubeMusicFeed(true)}
+                  >
+                    {youtubeMusicSyncState.overallStatus === 'syncing' ? 'Syncing Feed...' : 'Sync Feed & Library'}
+                  </button>
                   <button
                     type="button"
                     className="settings-btn"
