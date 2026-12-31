@@ -3,7 +3,7 @@ import {
   normalizeLyricsText,
   parseLrcSyncedLines
 } from './lyricsParsing'
-import type { LyricsPayload, LyricsTrackQuery } from '../../types/lyrics'
+import type { LyricsLine, LyricsPayload, LyricsTrackQuery, LyricsWord } from '../../types/lyrics'
 import {
   LRCLIB_OFFICIAL_BASE_URL,
   normalizeLrclibBaseUrl
@@ -172,10 +172,153 @@ export async function fetchLrclibJson<T>(url: string, config: LrclibClientConfig
   }
 }
 
+function parseYamlScalar(raw: string): string {
+  const trimmed = raw.trim()
+  if (!trimmed) return ''
+  if (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) {
+    try {
+      const parsed = JSON.parse(trimmed)
+      return typeof parsed === 'string' ? parsed : trimmed.slice(1, -1)
+    } catch {
+      return trimmed.slice(1, -1)
+    }
+  }
+  if (trimmed.startsWith("'") && trimmed.endsWith("'") && trimmed.length >= 2) {
+    return trimmed.slice(1, -1).replace(/''/g, "'")
+  }
+  return trimmed
+}
+
+export function parseLrclibLyricsFile(raw: string): LyricsLine[] {
+  if (!raw || !raw.includes('lines:')) return []
+  const rows = raw.split(/\r?\n/)
+  const lines: LyricsLine[] = []
+  let inLines = false
+  let inWords = false
+
+  type DraftWord = { text: string; startMs: number | null; endMs: number | null }
+  type DraftLine = { text: string; startMs: number | null; endMs: number | null; words: DraftWord[] }
+  let currentLine: DraftLine | null = null
+  let currentWord: DraftWord | null = null
+
+  const flushWord = () => {
+    if (currentLine && currentWord) {
+      currentLine.words.push(currentWord)
+    }
+    currentWord = null
+  }
+
+  const flushLine = () => {
+    flushWord()
+    if (!currentLine || currentLine.startMs === null) {
+      currentLine = null
+      return
+    }
+    const text = currentLine.text.trim()
+    if (!text) {
+      lines.push({ timestampMs: Math.max(0, Math.floor(currentLine.startMs)), text: '', kind: 'silence' })
+      currentLine = null
+      return
+    }
+    const words: LyricsWord[] = []
+    for (const draft of currentLine.words) {
+      if (draft.startMs === null || draft.text.length === 0) continue
+      const startMs = Math.max(0, Math.floor(draft.startMs))
+      const durationMs = draft.endMs !== null && draft.endMs > draft.startMs
+        ? Math.max(1, Math.floor(draft.endMs - draft.startMs))
+        : undefined
+      words.push({
+        timestampMs: startMs,
+        text: draft.text,
+        ...(durationMs !== undefined ? { durationMs } : {})
+      })
+    }
+    const joined = words.map((w) => w.text).join('').trim()
+    const usableWords = words.length > 0 && joined === text ? words : undefined
+    const lineStart = Math.max(0, Math.floor(currentLine.startMs))
+    const lineEnd = currentLine.endMs !== null && currentLine.endMs > currentLine.startMs
+      ? Math.max(lineStart + 1, Math.floor(currentLine.endMs))
+      : undefined
+    lines.push({
+      timestampMs: lineStart,
+      ...(lineEnd !== undefined ? { endTimestampMs: lineEnd } : {}),
+      text,
+      ...(usableWords ? { words: usableWords } : {})
+    })
+    currentLine = null
+  }
+
+  for (const row of rows) {
+    if (!row.trim()) continue
+    if (!inLines) {
+      if (/^lines:\s*$/.test(row.trim())) inLines = true
+      continue
+    }
+    if (/^\S/.test(row) && !row.startsWith('-')) {
+      flushLine()
+      break
+    }
+
+    const lineStartMatch = row.match(/^- text:(.*)$/)
+    if (lineStartMatch) {
+      flushLine()
+      inWords = false
+      currentLine = { text: parseYamlScalar(lineStartMatch[1]), startMs: null, endMs: null, words: [] }
+      continue
+    }
+    if (!currentLine) continue
+
+    const wordStartMatch = row.match(/^  - text:(.*)$/)
+    if (wordStartMatch) {
+      flushWord()
+      inWords = true
+      currentWord = { text: parseYamlScalar(wordStartMatch[1]), startMs: null, endMs: null }
+      continue
+    }
+    if (/^  words:\s*$/.test(row)) {
+      inWords = true
+      continue
+    }
+
+    const wordMsMatch = inWords && currentWord
+      ? row.match(/^    (start_ms|end_ms):\s*(-?\d+(?:\.\d+)?)\s*$/)
+      : null
+    if (wordMsMatch && currentWord) {
+      const val = Number(wordMsMatch[2])
+      if (Number.isFinite(val)) {
+        if (wordMsMatch[1] === 'start_ms') currentWord.startMs = val
+        else currentWord.endMs = val
+      }
+      continue
+    }
+
+    const lineMsMatch = row.match(/^  (start_ms|end_ms):\s*(-?\d+(?:\.\d+)?)\s*$/)
+    if (lineMsMatch) {
+      inWords = false
+      const val = Number(lineMsMatch[2])
+      if (Number.isFinite(val)) {
+        if (lineMsMatch[1] === 'start_ms') currentLine.startMs = val
+        else currentLine.endMs = val
+      }
+      continue
+    }
+
+    const lineTextMatch = row.match(/^  text:(.*)$/)
+    if (lineTextMatch && !inWords) {
+      currentLine.text = parseYamlScalar(lineTextMatch[1])
+    }
+  }
+  flushLine()
+  lines.sort((a, b) => a.timestampMs - b.timestampMs)
+  return lines
+}
+
 function parseLrclibEntry(entry: Record<string, unknown>): LyricsPayload | null {
   const plainLyrics = normalizeLyricsText(entry.plainLyrics) ?? normalizeLyricsText(entry.plain_lyrics)
   const syncedRaw = normalizeLyricsText(entry.syncedLyrics) ?? normalizeLyricsText(entry.synced_lyrics)
-  const syncedLines = syncedRaw ? parseLrcSyncedLines(syncedRaw) : []
+  const lyricsFileRaw = typeof entry.lyricsfile === 'string' ? entry.lyricsfile : null
+  const richLines = lyricsFileRaw ? parseLrclibLyricsFile(lyricsFileRaw) : []
+  const syncedLines = richLines.length > 0 ? richLines : (syncedRaw ? parseLrcSyncedLines(syncedRaw) : [])
   return createLyricsPayload('lrclib', 'lrclib', syncedLines.length > 0 ? 'lrc' : 'plain', plainLyrics, syncedRaw, syncedLines)
 }
 

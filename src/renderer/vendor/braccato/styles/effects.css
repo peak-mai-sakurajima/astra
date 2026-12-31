@@ -22,6 +22,18 @@
   clip-path: none !important;
 }
 
+/* Masked highlight letters clip inherited text-shadow into rectangular boxes in Chromium. */
+.braccato-lyrics .blyrics-word-highlight--lettered,
+.braccato-lyrics .blyrics-word-highlight .blyrics--letter {
+  text-shadow: none !important;
+}
+
+/* Keep the highlight run above sustained base words and unshadowed so the base halo stays behind crisp lit text. */
+.braccato-lyrics .blyrics-highlight-run {
+  z-index: 4;
+  text-shadow: none;
+}
+
 .braccato-lyrics .blyrics--word[data-sustained-neighbor="true"],
 .braccato-lyrics .blyrics-word-highlight[data-sustained-neighbor="true"] {
   display: inline-block !important;

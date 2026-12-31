@@ -287,10 +287,11 @@ test('ignores a declared line end that lands before the last word starts', () =>
     },
     { timestampMs: 5_000, text: 'next' },
   ])
-  assert.equal(line.durationMs, 4_000)
+  // Declared end (1500ms) precedes word 'b' (2000ms), so it is ignored and the trailing word completes naturally instead of stretching across the 3s gap.
+  assert.equal(line.durationMs, 2_400)
   assert.deepEqual(line.parts, [
     { startTimeMs: 1_000, words: 'a', durationMs: 1_000 },
-    { startTimeMs: 2_000, words: 'b', durationMs: 3_000 },
+    { startTimeMs: 2_000, words: 'b', durationMs: 1_000 },
   ])
 })
 
@@ -324,4 +325,50 @@ test('buildSynthesizedTimedRomanization handles empty source parts gracefully', 
 test('buildSynthesizedTimedRomanization handles empty or whitespace text', () => {
   const timed = buildSynthesizedTimedRomanization('   ', [{ words: 'test', startTimeMs: 500, durationMs: 500 }])
   assert.equal(timed, null)
+})
+
+test('toBraccatoLyrics matches BCP-47 regional translation tags by base language', () => {
+  const [line] = toBraccatoLyrics([
+    {
+      timestampMs: 1_000,
+      endTimestampMs: 3_000,
+      text: 'Kimi',
+      translations: [
+        { lang: 'zh-Hans', text: 'Ni' },
+        { lang: 'en-US', text: 'You' }
+      ]
+    }
+  ], { translationLanguagePriority: ['en'] })
+  assert.deepEqual(line.translation, { lang: 'en-US', text: 'You' })
+})
+
+test('buildSynthesizedTimedRomanization stays monotonic and non-overlapping for uneven word counts', () => {
+  const cases = [
+    {
+      text: 'one two three four',
+      sourceParts: [
+        { words: 'a', startTimeMs: 1_000, durationMs: 600 },
+        { words: 'b', startTimeMs: 1_600, durationMs: 600 },
+        { words: 'c', startTimeMs: 2_200, durationMs: 600 }
+      ]
+    },
+    {
+      text: 'one two three four five',
+      sourceParts: [
+        { words: 'a', startTimeMs: 0, durationMs: 1_000 },
+        { words: 'b', startTimeMs: 1_000, durationMs: 1_000 }
+      ]
+    }
+  ]
+
+  for (const entry of cases) {
+    const timed = buildSynthesizedTimedRomanization(entry.text, entry.sourceParts)
+    assert.ok(timed !== null)
+    assert.equal(timed.length, entry.text.split(' ').length)
+    for (let i = 1; i < timed.length; i += 1) {
+      const prevEnd = timed[i - 1].startTimeMs + timed[i - 1].durationMs
+      assert.ok(timed[i].startTimeMs >= timed[i - 1].startTimeMs, `word ${i} went backwards`)
+      assert.ok(timed[i].startTimeMs >= prevEnd, `word ${i} overlapped word ${i - 1} (${timed[i].startTimeMs} < ${prevEnd})`)
+    }
+  }
 })

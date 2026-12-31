@@ -229,7 +229,16 @@ export default function HomeAlgorithmicFeed() {
       if (data && Array.isArray(data.shelves)) {
         setShelves(data.shelves)
         if (Array.isArray(data.categories) && data.categories.length > 0) {
-          const unique = Array.from(new Set(['All', ...data.categories, ...DEFAULT_MOOD_CHIPS]))
+          const seen = new Set<string>()
+          const unique: string[] = []
+          for (const chip of ['All', ...data.categories, ...DEFAULT_MOOD_CHIPS]) {
+            const trimmed = chip.trim()
+            if (!trimmed) continue
+            const canonical = trimmed.toLowerCase() === 'energise' ? 'energize' : trimmed.toLowerCase()
+            if (seen.has(canonical)) continue
+            seen.add(canonical)
+            unique.push(trimmed)
+          }
           setCategories(unique)
         }
       } else {

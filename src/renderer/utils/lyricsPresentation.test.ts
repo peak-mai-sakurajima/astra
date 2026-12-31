@@ -16,7 +16,8 @@ import {
   getSyncedLyricsDisplayLines,
   resolveLyricsBodyState,
   resolveLyricsWordTiming,
-  resolveSyncedLyricsTiming
+  resolveSyncedLyricsTiming,
+  shouldSkipAutoLyricsLoad
 } from './lyricsPresentation.ts'
 
 const defaultLyricsLayerSettings = {
@@ -300,6 +301,16 @@ test('getPreferredLyricsTranslation follows language priority with fallback', ()
 
   assert.deepEqual(getPreferredLyricsTranslation(line, ['en', 'ja-Latn']), { lang: 'en', text: 'English' })
   assert.deepEqual(getPreferredLyricsTranslation(line, ['ko']), { lang: 'ja-Latn', text: 'romaji' })
+
+  const regionalLine = {
+    timestampMs: 1_000,
+    text: 'line',
+    translations: [
+      { lang: 'zh-Hans', text: 'Chinese' },
+      { lang: 'en-US', text: 'English US' }
+    ]
+  }
+  assert.deepEqual(getPreferredLyricsTranslation(regionalLine, ['en']), { lang: 'en-US', text: 'English US' })
 })
 
 test('getCompactSyncedLyricsLineHeights grows only affected rich rows', () => {
@@ -373,4 +384,19 @@ test('getLyricsWordsForDisplay requires enabled, complete word timing', () => {
     ...completeLine,
     words: [{ timestampMs: 1_500, text: 'world' }]
   }, true), [])
+})
+
+test('shouldSkipAutoLyricsLoad preserves hits and in-flight loads only for the exact matching query', () => {
+  const query = { path: 'youtube_music://abc12345678', videoId: 'abc12345678', title: 'Song', artist: 'Artist', durationSeconds: 200 }
+  const hit = {
+    status: 'hit' as const,
+    cached: false,
+    lyrics: { source: 'binimum' as const, provider: 'binimum' as const, format: 'lrc' as const, plainLyrics: null, syncedLyrics: null, syncedLines: [] }
+  }
+  assert.equal(shouldSkipAutoLyricsLoad(query, { currentTrackPath: query.path, lastQuery: query, currentResult: hit, isLoading: false }), true)
+  assert.equal(shouldSkipAutoLyricsLoad(query, { currentTrackPath: query.path, lastQuery: query, currentResult: null, isLoading: true }), true)
+  assert.equal(shouldSkipAutoLyricsLoad(query, { currentTrackPath: query.path, lastQuery: { ...query, durationSeconds: 210 }, currentResult: hit, isLoading: false }), false)
+  assert.equal(shouldSkipAutoLyricsLoad(query, { currentTrackPath: 'other', lastQuery: query, currentResult: hit, isLoading: false }), false)
+  assert.equal(shouldSkipAutoLyricsLoad(query, { currentTrackPath: query.path, lastQuery: query, currentResult: { status: 'not_found', reason: 'provider-not-found' }, isLoading: false }), false)
+  assert.equal(shouldSkipAutoLyricsLoad(null, { currentTrackPath: query.path, lastQuery: query, currentResult: hit, isLoading: false }), false)
 })

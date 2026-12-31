@@ -17,7 +17,9 @@ import type { LyricsPoolFetcher, PoolFetchResult } from './types'
 export const POOL_HIT_TTL_MS = 30 * 60_000
 export const POOL_MISS_TTL_MS = 5 * 60_000
 export const POOL_MAX_CACHE_ENTRIES = 256
-export const POOL_HIT_GRACE_MS = 700
+export const POOL_HIT_GRACE_MS = 1_200
+export const POOL_SYNCED_GRACE_MS = 1_400
+export const POOL_UNSYNCED_GRACE_MS = 2_200
 
 export interface LyricsSourcePoolOptions {
   fetchers: LyricsPoolFetcher[]
@@ -67,6 +69,8 @@ export class LyricsSourcePool {
   private readonly hitTtlMs: number
   private readonly missTtlMs: number
   private readonly hitGraceMs: number
+  private readonly syncedGraceMs: number
+  private readonly unsyncedGraceMs: number
   private readonly timeouts: Record<LyricsPoolFetcherId, number>
   private readonly cache = new Map<string, CacheEntry>()
   private readonly inFlight = new Map<string, Promise<FetcherRun>>()
@@ -77,6 +81,8 @@ export class LyricsSourcePool {
     this.hitTtlMs = options.hitTtlMs ?? POOL_HIT_TTL_MS
     this.missTtlMs = options.missTtlMs ?? POOL_MISS_TTL_MS
     this.hitGraceMs = options.hitGraceMs ?? POOL_HIT_GRACE_MS
+    this.syncedGraceMs = options.hitGraceMs ?? POOL_SYNCED_GRACE_MS
+    this.unsyncedGraceMs = options.hitGraceMs ?? POOL_UNSYNCED_GRACE_MS
     this.timeouts = { ...LYRICS_POOL_FETCHER_TIMEOUTS_MS, ...options.timeouts }
   }
 
@@ -252,6 +258,7 @@ export class LyricsSourcePool {
       const settled = new Map<LyricsPoolFetcherId, FetcherRun>()
       let finished = false
       let graceTimer: ReturnType<typeof setTimeout> | null = null
+      let graceDeadline = Number.POSITIVE_INFINITY
 
       const finish = (result: PoolResolveResult): void => {
         if (finished) return
@@ -303,22 +310,42 @@ export class LyricsSourcePool {
         }
       }
 
-      const hasUsableHit = (): boolean => {
+      const bestHitGraceMs = (): number | null => {
+        let bestSync: LyricsPoolSourceDefinition['syncType'] | null = null
         for (const definition of LYRICS_POOL_SOURCES) {
           const run = settled.get(definition.fetcher)
           if (!run) continue
           const picked = this.pickEntry(definition, run, query)
-          if (picked && picked !== 'mismatch') return true
+          if (!picked || picked === 'mismatch') continue
+          if (definition.syncType === 'syllable' || definition.syncType === 'word') {
+            return this.hitGraceMs
+          }
+          if (definition.syncType === 'line') {
+            bestSync = 'line'
+          } else if (bestSync === null) {
+            bestSync = 'unsynced'
+          }
         }
-        return false
+        if (bestSync === 'line') return this.syncedGraceMs
+        if (bestSync === 'unsynced') return this.unsyncedGraceMs
+        return null
+      }
+
+      const scheduleGrace = (graceMs: number): void => {
+        const nextDeadline = this.now() + graceMs
+        if (graceTimer && nextDeadline >= graceDeadline) return
+        if (graceTimer) clearTimeout(graceTimer)
+        graceDeadline = nextDeadline
+        graceTimer = setTimeout(() => evaluate(true), graceMs)
       }
 
       for (const [id, promise] of runs) {
         void promise.then((run) => {
           settled.set(id, run)
           evaluate(false)
-          if (!finished && !graceTimer && hasUsableHit()) {
-            graceTimer = setTimeout(() => evaluate(true), this.hitGraceMs)
+          if (!finished) {
+            const graceMs = bestHitGraceMs()
+            if (graceMs !== null) scheduleGrace(graceMs)
           }
         })
       }

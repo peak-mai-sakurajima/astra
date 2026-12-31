@@ -693,8 +693,9 @@ test('LyricsService integrates real LyricsSourcePool for 16-source reports and u
   })
 
   const reports = await service.discoverSourceReports(makeQuery())
-  assert.equal(reports.length, 16)
+  assert.equal(reports.length, 17)
   assert.equal(reports.find((r) => r.source === 'bLyrics-richsynced')?.availability, 'available')
+  assert.equal(reports.find((r) => r.source === 'lrclib-richsynced')?.availability, 'not_available')
   assert.equal(reports.find((r) => r.source === 'lrclib-synced')?.availability, 'available')
   assert.equal(reports.find((r) => r.source === 'binimum-richsynced')?.availability, 'not_available')
   assert.equal(reports.find((r) => r.source === 'unison-richsynced')?.availability, 'unsupported')
@@ -709,4 +710,32 @@ test('LyricsService integrates real LyricsSourcePool for 16-source reports and u
   assert.equal(savedOffset, 7_200_500)
   const negativeLargeOffset = await service.setTrackOffset(['/music/track.flac'], -10_800_000)
   assert.equal(negativeLargeOffset.offsetMs, -10_800_000)
+})
+
+test('createLyricsPayload preserves word durationMs, romanization, and translations over plain syncedLyrics', async () => {
+  const { createLyricsPayload } = await import('./lyricsParsing.ts')
+  const payload = createLyricsPayload(
+    'lrclib',
+    'lrclib',
+    'lrc',
+    'Hello world',
+    '[00:01.00] Hello world',
+    [{
+      timestampMs: 1_000,
+      endTimestampMs: 2_600,
+      text: 'Hello world',
+      romanization: 'haro warudo',
+      translations: [{ lang: 'en', text: 'Hello world' }],
+      words: [
+        { timestampMs: 1_000, durationMs: 600, text: 'Hello ' },
+        { timestampMs: 1_600, durationMs: 1_000, text: 'world' }
+      ]
+    }]
+  )
+  assert.ok(payload)
+  assert.equal(payload.syncedLines[0].words?.length, 2)
+  assert.equal(payload.syncedLines[0].words?.[0].durationMs, 600)
+  assert.equal(payload.syncedLines[0].words?.[1].durationMs, 1_000)
+  assert.equal(payload.syncedLines[0].romanization, 'haro warudo')
+  assert.deepEqual(payload.syncedLines[0].translations, [{ lang: 'en', text: 'Hello world' }])
 })

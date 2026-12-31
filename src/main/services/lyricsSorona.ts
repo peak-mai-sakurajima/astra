@@ -283,9 +283,76 @@ function stripTags(value: string): string {
   return value.replace(/<[^>]*>/g, '')
 }
 
+function extractSpanLineText(rawInner: string): string {
+  const parts: string[] = []
+  const spanPattern = /<span\b[^>]*>([\s\S]*?)<\/span>/gi
+  let lastIndex = 0
+  let span: RegExpExecArray | null
+  while ((span = spanPattern.exec(rawInner)) !== null) {
+    const between = rawInner.slice(lastIndex, span.index)
+    if (between && /\s/.test(between) && parts.length > 0 && !/\s$/.test(parts[parts.length - 1])) {
+      parts.push(' ')
+    }
+    const text = decodeXmlEntities(stripTags(span[1] ?? ''))
+    if (text) parts.push(text)
+    lastIndex = spanPattern.lastIndex
+  }
+  const result = parts.length > 0
+    ? parts.join('')
+    : decodeXmlEntities(stripTags(rawInner))
+  return result.replace(/\s+/g, ' ').trim()
+}
+
+function parseItunesMetadataMaps(ttml: string): {
+  translationsByKey: Map<string, Array<{ lang: string; text: string }>>
+  romanizationsByKey: Map<string, string>
+} {
+  const translationsByKey = new Map<string, Array<{ lang: string; text: string }>>()
+  const romanizationsByKey = new Map<string, string>()
+
+  const translationsBlock = ttml.match(/<translations\b[^>]*>([\s\S]*?)<\/translations>/i)
+  if (translationsBlock) {
+    const groupPattern = /<translation\b([^>]*)>([\s\S]*?)<\/translation>/gi
+    let group: RegExpExecArray | null
+    while ((group = groupPattern.exec(translationsBlock[1])) !== null) {
+      const lang = readAttribute(group[1] ?? '', 'xml:lang') ?? readAttribute(group[1] ?? '', 'lang') ?? ''
+      if (!lang.trim()) continue
+      const textPattern = /<text\b([^>]*)>([\s\S]*?)<\/text>/gi
+      let textMatch: RegExpExecArray | null
+      while ((textMatch = textPattern.exec(group[2])) !== null) {
+        const key = readAttribute(textMatch[1] ?? '', 'for')
+        const value = extractSpanLineText(textMatch[2] ?? '')
+        if (!key || !value) continue
+        const existing = translationsByKey.get(key) ?? []
+        existing.push({ lang: lang.trim(), text: value })
+        translationsByKey.set(key, existing)
+      }
+    }
+  }
+
+  const translitBlock = ttml.match(/<transliterations\b[^>]*>([\s\S]*?)<\/transliterations>/i)
+  if (translitBlock) {
+    const groupPattern = /<transliteration\b([^>]*)>([\s\S]*?)<\/transliteration>/gi
+    let group: RegExpExecArray | null
+    while ((group = groupPattern.exec(translitBlock[1])) !== null) {
+      const textPattern = /<text\b([^>]*)>([\s\S]*?)<\/text>/gi
+      let textMatch: RegExpExecArray | null
+      while ((textMatch = textPattern.exec(group[2])) !== null) {
+        const key = readAttribute(textMatch[1] ?? '', 'for')
+        const value = extractSpanLineText(textMatch[2] ?? '')
+        if (!key || !value || romanizationsByKey.has(key)) continue
+        romanizationsByKey.set(key, value)
+      }
+    }
+  }
+
+  return { translationsByKey, romanizationsByKey }
+}
+
 export function parseTtmlLyrics(ttml: string): LyricsLine[] {
   if (typeof ttml !== 'string' || !ttml.includes('<p')) return []
 
+  const { translationsByKey, romanizationsByKey } = parseItunesMetadataMaps(ttml)
   const lines: LyricsLine[] = []
   const paragraphPattern = /<p\b([^>]*)>([\s\S]*?)<\/p>/gi
   let paragraph: RegExpExecArray | null
@@ -295,38 +362,74 @@ export function parseTtmlLyrics(ttml: string): LyricsLine[] {
     const timestampMs = parseTtmlTime(readAttribute(attributes, 'begin'))
     if (timestampMs === null) continue
     const endTimestampMs = parseTtmlTime(readAttribute(attributes, 'end'))
+    const itunesKey = readAttribute(attributes, 'itunes:key') ?? readAttribute(attributes, 'xml:id') ?? ''
 
     const words: LyricsWord[] = []
+    const inlineTranslations: Array<{ lang: string; text: string }> = []
+    let inlineRomanization: string | null = null
+    let lastSpanEnd = 0
     const spanPattern = /<span\b([^>]*)>([\s\S]*?)<\/span>/gi
     let span: RegExpExecArray | null
     while ((span = spanPattern.exec(body)) !== null) {
       const spanAttributes = span[1] ?? ''
-      const text = decodeXmlEntities(stripTags(span[2] ?? '')).replace(/\s+/g, ' ')
-      if (!text.trim()) continue
+      const role = (readAttribute(spanAttributes, 'ttm:role') ?? readAttribute(spanAttributes, 'role') ?? '').toLowerCase()
+      const rawText = decodeXmlEntities(stripTags(span[2] ?? '')).replace(/\s+/g, ' ')
+      const between = body.slice(lastSpanEnd, span.index)
+      lastSpanEnd = spanPattern.lastIndex
+
+      if (role === 'x-translation') {
+        const cleaned = rawText.trim()
+        if (cleaned) {
+          const lang = readAttribute(spanAttributes, 'xml:lang') ?? readAttribute(spanAttributes, 'lang') ?? 'en'
+          inlineTranslations.push({ lang: lang.trim(), text: cleaned })
+        }
+        continue
+      }
+      if (role === 'x-roman') {
+        const cleaned = rawText.trim()
+        if (cleaned && !inlineRomanization) inlineRomanization = cleaned
+        continue
+      }
+
+      if (!rawText.trim()) continue
+      // Preserve inter-span whitespace so words separated between tags do not concatenate.
+      if (words.length > 0 && between && /\s/.test(between) && !/\s$/.test(words[words.length - 1].text)) {
+        words[words.length - 1] = {
+          ...words[words.length - 1],
+          text: `${words[words.length - 1].text} `
+        }
+      }
       const spanTime = parseTtmlTime(readAttribute(spanAttributes, 'begin')) ?? timestampMs
       const spanEnd = parseTtmlTime(readAttribute(spanAttributes, 'end'))
       const spanDuration = spanEnd && spanEnd > spanTime ? spanEnd - spanTime : undefined
       words.push({
         timestampMs: spanTime,
-        text,
+        text: rawText,
         ...(spanDuration ? { durationMs: spanDuration } : {})
       })
     }
 
+    const bodyWithoutMeta = body.replace(/<span\b[^>]*(?:ttm:)?role\s*=\s*"(?:x-translation|x-roman)"[^>]*>[\s\S]*?<\/span>/gi, '')
     const lineText = words.length > 0
-      ? words.map((word) => word.text).join('').trim()
-      : decodeXmlEntities(stripTags(body)).replace(/\s+/g, ' ').trim()
+      ? words.map((word) => word.text).join('').replace(/\s+/g, ' ').trim()
+      : decodeXmlEntities(stripTags(bodyWithoutMeta)).replace(/\s+/g, ' ').trim()
     if (!lineText) continue
 
-    const usableWords = words.length > 0 && words.map((word) => word.text).join('').trim() === lineText
+    const usableWords = words.length > 0 && words.map((word) => word.text).join('').replace(/\s+/g, ' ').trim() === lineText
       ? words
       : undefined
+
+    const metaTranslations = itunesKey ? (translationsByKey.get(itunesKey) ?? []) : []
+    const allTranslations = [...metaTranslations, ...inlineTranslations]
+    const romanization = (itunesKey ? romanizationsByKey.get(itunesKey) : undefined) ?? inlineRomanization ?? undefined
 
     lines.push({
       timestampMs,
       ...(endTimestampMs !== null && endTimestampMs > timestampMs ? { endTimestampMs } : {}),
       text: lineText,
-      ...(usableWords ? { words: usableWords } : {})
+      ...(usableWords ? { words: usableWords } : {}),
+      ...(romanization ? { romanization } : {}),
+      ...(allTranslations.length > 0 ? { translations: allTranslations } : {})
     })
   }
 

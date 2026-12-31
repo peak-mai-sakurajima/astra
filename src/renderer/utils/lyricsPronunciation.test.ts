@@ -53,6 +53,9 @@ test('handles sokuon, long vowel marks and combination kana', () => {
   assert.equal(transliterateKana('がっこう'), 'gakkou')
   assert.equal(transliterateKana('コーヒー'), 'koohii')
   assert.equal(transliterateKana('しゃしん'), 'shashin')
+  assert.equal(transliterateKana('メディア'), 'media')
+  assert.equal(transliterateKana('パーティー'), 'paatii')
+  assert.equal(transliterateKana('ヴァイオリン'), 'vaiorin')
 })
 
 test('keeps latin words and existing spaces intact', () => {
@@ -183,4 +186,24 @@ test('isLyricsWrittenInLatinNonEnglish matches en-US language codes', () => {
     }
   ]
   assert.equal(isLyricsWrittenInLatinNonEnglish(lines), true)
+})
+
+test('isLyricsWrittenInLatinNonEnglish does not misclassify English songs with non-English or paraphrased translations', () => {
+  const englishWithSpanish = [
+    {
+      timestampMs: 0,
+      text: 'I am here with you in this dark room tonight',
+      translations: [{ lang: 'es', text: 'Estoy aqui contigo en este cuarto oscuro esta noche' }]
+    }
+  ]
+  assert.equal(isLyricsWrittenInLatinNonEnglish(englishWithSpanish, 'es'), false)
+
+  const englishWithParaphrase = [
+    {
+      timestampMs: 0,
+      text: 'I have been on my own for long enough and you are the one',
+      translations: [{ lang: 'en', text: 'I am alone for long enough and you are the only one' }]
+    }
+  ]
+  assert.equal(isLyricsWrittenInLatinNonEnglish(englishWithParaphrase, 'en'), false)
 })

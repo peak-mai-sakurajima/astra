@@ -37,6 +37,7 @@ const HIT_ATTR = 'data-thread-hit'
 const ROMANIZED_CLASS = 'blyrics--romanized'
 const ROMANIZED_SELECTOR = '.blyrics--romanized'
 const WORD_SELECTOR = '.blyrics--word:not(.blyrics-word-highlight)'
+const HIGHLIGHT_WORD_SELECTOR = '.blyrics-word-highlight'
 const BACKGROUND_SELECTOR = '.blyrics-background-line, .blyrics-background-lyric'
 const THREAD_CANVAS_CLASS = 'braccato-thread-canvas'
 const MAX_PARTICLES = 90
@@ -96,6 +97,7 @@ interface CachedLineMeta {
   duet: boolean
   rtl: boolean
   romanizedWords: HTMLElement[]
+  romanizedHighlightWords: HTMLElement[]
   pronunciationLeadAttr: string | null
   containerLeadAttr: string | null
   leadRomanized: boolean
@@ -276,6 +278,9 @@ export class LyricsEffects {
     const romanizedWords = romanizedEl
       ? Array.from(romanizedEl.querySelectorAll<HTMLElement>(WORD_SELECTOR))
       : []
+    const romanizedHighlightWords = romanizedEl
+      ? Array.from(romanizedEl.querySelectorAll<HTMLElement>(HIGHLIGHT_WORD_SELECTOR))
+      : []
 
     const agent = line.lyricElement.dataset.agent ?? ''
     const duet = agent === 'v2' || agent === 'v3'
@@ -298,6 +303,7 @@ export class LyricsEffects {
       duet,
       rtl,
       romanizedWords,
+      romanizedHighlightWords,
       pronunciationLeadAttr: lineLeadAttr,
       containerLeadAttr,
       leadRomanized
@@ -378,8 +384,11 @@ export class LyricsEffects {
         let highlight: HTMLElement | undefined = part.highlightElement
         if (meta.leadRomanized && romanizedWords.length > 0) {
           const ratio = ownParts.length > 1 ? partIndex / (ownParts.length - 1) : 0
-          target = romanizedWords[Math.min(romanizedWords.length - 1, Math.round(ratio * (romanizedWords.length - 1)))]
-          highlight = undefined
+          const romIndex = Math.min(romanizedWords.length - 1, Math.round(ratio * (romanizedWords.length - 1)))
+          target = romanizedWords[romIndex]
+          highlight = romIndex < meta.romanizedHighlightWords.length
+            ? meta.romanizedHighlightWords[romIndex]
+            : undefined
         }
 
         const progress = part.duration > 0 ? Math.max(0, Math.min(1, (time - part.time) / part.duration)) : 0
@@ -395,8 +404,10 @@ export class LyricsEffects {
         const glow = sustainedTextShadow(quantizedIntensity, quantizedGold)
         const transform = `scale(${scale.toFixed(3)}) translate(${vibrato.x.toFixed(2)}px, ${vibrato.y.toFixed(2)}px)`
 
-        this.applyEmphasis(target, transform, highlight ? 'none' : glow.textShadow, live)
-        if (highlight) this.applyEmphasis(highlight, transform, glow.textShadow, live)
+        // Render the sustained halo on the unmasked base word element so per-letter
+        // reveal masks on highlightLetterElements never clip text-shadow into boxes.
+        this.applyEmphasis(target, transform, glow.textShadow, live)
+        if (highlight) this.applyEmphasis(highlight, transform, 'none', live)
 
         const swell = Math.sin(progress * Math.PI)
         this.pushNeighbors(ownParts, partIndex, swell, bias, meta.rtl, live)

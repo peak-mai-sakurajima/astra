@@ -165,6 +165,7 @@ export type LyricsPoolSourceKey =
   | 'bLyrics-richsynced'
   | 'unison-richsynced'
   | 'binimum-richsynced'
+  | 'lrclib-richsynced'
   | 'unison-wordsynced'
   | 'portato-richsynced'
   | 'musixmatch-richsync'
@@ -199,8 +200,9 @@ export const LYRICS_POOL_SOURCES: readonly LyricsPoolSourceDefinition[] = [
   { key: 'bLyrics-richsynced', label: 'Better Lyrics', syncType: 'syllable', provider: 'blyrics', fetcher: 'better-lyrics' },
   { key: 'unison-richsynced', label: 'Unison', syncType: 'syllable', provider: 'unison', fetcher: 'unison' },
   { key: 'binimum-richsynced', label: 'BiniLyrics', syncType: 'syllable', provider: 'binimum', fetcher: 'binimum' },
+  { key: 'lrclib-richsynced', label: 'LRCLib', syncType: 'syllable', provider: 'lrclib', fetcher: 'lrclib' },
   { key: 'unison-wordsynced', label: 'Unison', syncType: 'word', provider: 'unison', fetcher: 'unison' },
-  { key: 'portato-richsynced', label: 'Better Lyrics Portato', syncType: 'word', provider: 'qq', fetcher: 'better-lyrics' },
+  { key: 'portato-richsynced', label: 'Better Lyrics Portato', syncType: 'word', provider: 'qq', fetcher: 'binimum' },
   { key: 'musixmatch-richsync', label: 'Musixmatch', syncType: 'word', provider: 'musixmatch', fetcher: 'better-lyrics' },
   { key: 'bLyrics-synced', label: 'Better Lyrics', syncType: 'line', provider: 'blyrics', fetcher: 'better-lyrics' },
   { key: 'unison-synced', label: 'Unison', syncType: 'line', provider: 'unison', fetcher: 'unison' },
@@ -216,11 +218,11 @@ export const LYRICS_POOL_SOURCES: readonly LyricsPoolSourceDefinition[] = [
 
 export const LYRICS_POOL_FETCHER_TIMEOUTS_MS: Record<LyricsPoolFetcherId, number> = {
   'better-lyrics': 5_000,
-  unison: 5_000,
+  unison: 6_000,
   binimum: 5_000,
   lrclib: 5_000,
-  'youtube-captions': 4_000,
-  'youtube-lyrics': 2_000
+  'youtube-captions': 5_000,
+  'youtube-lyrics': 5_000
 }
 
 export type LyricsSourceAvailability = 'available' | 'not_available' | 'unsupported' | 'error' | 'timed_out'

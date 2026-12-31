@@ -38,6 +38,7 @@ const OFFSET_STEP_LARGE_SEC = 0.5
 function resolveSyncTypeKey(rawType?: string | null): SyncTypeKey {
   if (!rawType) return 'unsynced'
   const normalized = rawType.toLowerCase()
+  if (normalized.includes('unsync') || normalized.includes('plain')) return 'unsynced'
   if (normalized.includes('syllable')) return 'syllable'
   if (normalized.includes('word') || normalized.includes('rich')) return 'word'
   if (normalized.includes('line') || normalized.includes('sync')) return 'line'
@@ -47,7 +48,16 @@ function resolveSyncTypeKey(rawType?: string | null): SyncTypeKey {
 function formatOffset(value: number): string {
   if (!Number.isFinite(value) || Math.abs(value) < 0.001) return '0.0s'
   const sign = value > 0 ? '+' : '-'
-  return `${sign}${Math.abs(value).toFixed(1)}s`
+  const abs = Math.abs(value)
+  const decimals = Math.abs(abs * 10 - Math.round(abs * 10)) > 0.01 ? 2 : 1
+  return `${sign}${abs.toFixed(decimals)}s`
+}
+
+const SYNC_TYPE_LABELS: Record<SyncTypeKey, string> = {
+  syllable: 'Syllable',
+  word: 'Word',
+  line: 'Line',
+  unsynced: 'Plain'
 }
 
 function SyllableIcon(): ReactElement {
@@ -240,6 +250,7 @@ export default function LyricsDock({
 }: LyricsDockProps): ReactElement {
   const [isCollapsed, setIsCollapsed] = useState(defaultCollapsed)
   const [sourceMenuOpen, setSourceMenuOpen] = useState(false)
+  const [showUnavailableSources, setShowUnavailableSources] = useState(false)
   const [offsetMenuOpen, setOffsetMenuOpen] = useState(false)
   const [sourceMenuCoords, setSourceMenuCoords] = useState<{ top?: number; bottom?: number; left: number } | null>(null)
   const [offsetMenuCoords, setOffsetMenuCoords] = useState<{ top?: number; bottom?: number; left: number } | null>(null)
@@ -252,6 +263,7 @@ export default function LyricsDock({
   const [isRefreshing, setIsRefreshing] = useState(false)
   const [flashClass, setFlashClass] = useState('')
   const [offsetDraft, setOffsetDraft] = useState('')
+  const skipOffsetCommitRef = useRef(false)
 
   const dockRef = useRef<HTMLDivElement | null>(null)
   const sourceTriggerRef = useRef<HTMLButtonElement | null>(null)
@@ -284,15 +296,19 @@ export default function LyricsDock({
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') setEffectsMenuOpen(false)
     }
+    const onResize = () => setEffectsMenuOpen(false)
     document.addEventListener('pointerdown', onPointerDown)
     document.addEventListener('keydown', onKey)
+    window.addEventListener('resize', onResize)
     return () => {
       document.removeEventListener('pointerdown', onPointerDown)
       document.removeEventListener('keydown', onKey)
+      window.removeEventListener('resize', onResize)
     }
   }, [effectsMenuOpen])
 
-  const toggleEffectsMenu = useCallback(() => {
+  const toggleEffectsMenu = useCallback((event?: React.MouseEvent) => {
+    event?.stopPropagation()
     const trigger = effectsTriggerRef.current
     if (!trigger) return
     const rect = trigger.getBoundingClientRect()
@@ -324,7 +340,7 @@ export default function LyricsDock({
   useEffect(() => {
     if (!lyricsQuery?.path) return
     void discoverSources(lyricsQuery)
-  }, [lyricsQueryKey, discoverSources])
+  }, [lyricsQuery, lyricsQueryKey, discoverSources])
 
   useEffect(() => {
     if (!sourceMenuOpen || !lyricsQuery) return
@@ -349,12 +365,16 @@ export default function LyricsDock({
   }, [availableSources, activeLyricsSource])
 
   const currentProviderSyncType: SyncTypeKey = useMemo(() => {
+    if (activeLyricsSource) {
+      const candidate = availableSources.find((entry) => entry.source === activeLyricsSource)
+      if (candidate?.syncType) return resolveSyncTypeKey(candidate.syncType)
+    }
     if (currentResult?.status === 'hit') {
       return resolvePayloadSyncType(currentResult.lyrics)
     }
     const candidate = activeSourceIndex >= 0 ? availableSources[activeSourceIndex] : null
     return resolveSyncTypeKey(candidate?.syncType)
-  }, [currentResult, activeSourceIndex, availableSources])
+  }, [activeLyricsSource, currentResult, activeSourceIndex, availableSources])
 
   const sourceName = useMemo(() => {
     if (activeLyricsSource) {
@@ -408,6 +428,10 @@ export default function LyricsDock({
   }, [onSyncOffsetSecChange])
 
   const commitOffsetDraft = useCallback(() => {
+    if (skipOffsetCommitRef.current) {
+      skipOffsetCommitRef.current = false
+      return
+    }
     const parsed = Number.parseFloat(offsetDraft.trim().replace(/s$/i, ''))
     if (Number.isFinite(parsed)) {
       const rounded = Number(parsed.toFixed(2))
@@ -512,7 +536,7 @@ export default function LyricsDock({
         const rect = sourceTriggerRef.current.getBoundingClientRect()
         const dock = dockRef.current
         const opensDown = dock?.getAttribute('data-position')?.startsWith('top') ?? false
-        const menuWidth = 180
+        const menuWidth = 280
         const maxLeft = Math.max(8, window.innerWidth - menuWidth - 8)
         const left = Math.min(Math.max(8, rect.left - 4), maxLeft)
         setSourceMenuCoords({
@@ -527,6 +551,17 @@ export default function LyricsDock({
 
   // Double click reset for offset clock icon
   const clickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  useEffect(() => () => {
+    if (clickTimerRef.current) {
+      clearTimeout(clickTimerRef.current)
+      clickTimerRef.current = null
+    }
+    if (holdTimerRef.current) {
+      clearTimeout(holdTimerRef.current)
+      holdTimerRef.current = null
+    }
+  }, [])
+
   const handleOffsetIconClick = useCallback((event: React.MouseEvent) => {
     event.stopPropagation()
     if (clickTimerRef.current) return
@@ -571,6 +606,16 @@ export default function LyricsDock({
     zIndex: 60,
     ['--dock-accent' as string]: accentColor
   }
+
+  const groupedReports = useMemo(() => {
+    const available: typeof sourceReports = []
+    const unavailable: typeof sourceReports = []
+    for (const report of sourceReports) {
+      if (report.availability === 'available' && report.lyrics) available.push(report)
+      else unavailable.push(report)
+    }
+    return { available, unavailable }
+  }, [sourceReports])
 
   const romanizeTitle = [
     `Romanization: ${settings.romanizationEnabled ? 'Enabled' : 'Disabled'}`,
@@ -618,6 +663,8 @@ export default function LyricsDock({
           className="blyrics-dock__menu blyrics-dock__menu--open"
           style={{
             position: 'fixed',
+            boxSizing: 'border-box',
+            maxWidth: 'min(280px, calc(100vw - 16px))',
             left: `${sourceMenuCoords.left}px`,
             top: sourceMenuCoords.top !== undefined ? `${sourceMenuCoords.top}px` : undefined,
             bottom: sourceMenuCoords.bottom !== undefined ? `${sourceMenuCoords.bottom}px` : undefined,
@@ -630,35 +677,88 @@ export default function LyricsDock({
               {isDiscoveringSources ? 'Searching sources...' : 'No online sources checked'}
             </div>
           ) : (
-            sourceReports.map((report) => {
-              const candidate = toLyricsSourceCandidate(report)
-              const isActive = report.source === activeLyricsSource
-              const syncKey = resolveSyncTypeKey(report.syncType)
-              const reportColor = SYNC_TYPE_COLORS[syncKey]
-              const statusText = describeLyricsAvailability(report)
-              return (
-                <button
-                  key={report.source}
-                  type="button"
-                  disabled={!candidate}
-                  title={statusText}
-                  className={`blyrics-dock__menu-item ${isActive ? 'blyrics-dock__menu-item--active' : ''}`}
-                  style={candidate ? undefined : { opacity: 0.45, cursor: 'default' }}
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    if (candidate) handleSelectSource(candidate)
-                  }}
-                >
-                  <span className="blyrics-dock__menu-icon" style={{ color: reportColor }}>
-                    {renderSyncTypeIcon(syncKey)}
-                  </span>
-                  <span>{report.label}</span>
-                  {candidate ? null : (
-                    <span style={{ marginLeft: 'auto', fontSize: '0.68rem', opacity: 0.8 }}>{statusText}</span>
-                  )}
-                </button>
-              )
-            })
+            <>
+              {groupedReports.available.length === 0 ? (
+                <div className="blyrics-dock__menu-item" style={{ opacity: 0.6, cursor: 'default' }}>
+                  {isDiscoveringSources ? 'Searching sources...' : 'No available sources'}
+                </div>
+              ) : (
+                groupedReports.available.map((report) => {
+                  const candidate = toLyricsSourceCandidate(report)
+                  const isActive = report.source === activeLyricsSource
+                  const syncKey = resolveSyncTypeKey(report.syncType)
+                  const reportColor = SYNC_TYPE_COLORS[syncKey]
+                  return (
+                    <button
+                      key={report.source}
+                      type="button"
+                      title={`${report.label} (${SYNC_TYPE_LABELS[syncKey]})`}
+                      className={`blyrics-dock__menu-item ${isActive ? 'blyrics-dock__menu-item--active' : ''}`}
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        if (candidate) handleSelectSource(candidate)
+                      }}
+                    >
+                      <span className="blyrics-dock__menu-icon" style={{ color: reportColor }}>
+                        {renderSyncTypeIcon(syncKey)}
+                      </span>
+                      <span>{report.label}</span>
+                      <span style={{ marginLeft: 'auto', fontSize: '0.68rem', opacity: 0.72 }}>
+                        {SYNC_TYPE_LABELS[syncKey]}
+                      </span>
+                    </button>
+                  )
+                })
+              )}
+              {groupedReports.unavailable.length > 0 && (
+                <>
+                  <button
+                    type="button"
+                    className="blyrics-dock__menu-item"
+                    style={{ opacity: 0.6, fontSize: '0.72rem', marginTop: 2 }}
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      setShowUnavailableSources((open) => !open)
+                    }}
+                  >
+                    <span>{showUnavailableSources ? 'Hide' : 'Show'} unavailable ({groupedReports.unavailable.length})</span>
+                  </button>
+                  {showUnavailableSources && groupedReports.unavailable.map((report) => {
+                    const syncKey = resolveSyncTypeKey(report.syncType)
+                    const reportColor = SYNC_TYPE_COLORS[syncKey]
+                    const statusText = describeLyricsAvailability(report)
+                    return (
+                      <button
+                        key={report.source}
+                        type="button"
+                        disabled
+                        title={`${report.label} (${SYNC_TYPE_LABELS[syncKey]}): ${statusText}`}
+                        className="blyrics-dock__menu-item"
+                        style={{ opacity: 0.45, cursor: 'default' }}
+                      >
+                        <span className="blyrics-dock__menu-icon" style={{ color: reportColor, flexShrink: 0 }}>
+                          {renderSyncTypeIcon(syncKey)}
+                        </span>
+                        <span style={{ flexShrink: 0 }}>{report.label}</span>
+                        <span
+                          style={{
+                            marginLeft: 'auto',
+                            minWidth: 0,
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                            fontSize: '0.68rem',
+                            opacity: 0.8
+                          }}
+                        >
+                          {SYNC_TYPE_LABELS[syncKey]} · {statusText}
+                        </span>
+                      </button>
+                    )
+                  })}
+                </>
+              )}
+            </>
           )}
         </div>,
         document.body
@@ -733,12 +833,22 @@ export default function LyricsDock({
               step="0.1"
               aria-label="Custom lyrics sync offset in seconds"
               value={offsetDraft}
-              onChange={(e) => setOffsetDraft(e.target.value)}
+              onFocus={() => { skipOffsetCommitRef.current = false }}
+              onChange={(e) => {
+                skipOffsetCommitRef.current = false
+                setOffsetDraft(e.target.value)
+              }}
               onBlur={commitOffsetDraft}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {
                   e.preventDefault()
+                  skipOffsetCommitRef.current = false
                   commitOffsetDraft()
+                } else if (e.key === 'Escape') {
+                  e.preventDefault()
+                  skipOffsetCommitRef.current = true
+                  setOffsetDraft(syncOffsetSec === 0 ? '0' : String(syncOffsetSec))
+                  setOffsetMenuOpen(false)
                 }
               }}
               onClick={(e) => e.stopPropagation()}
@@ -835,6 +945,7 @@ export default function LyricsDock({
             type="button"
             className={`blyrics-dock__control ${settings.translationsEnabled ? 'blyrics-dock__control--active' : ''}`}
             aria-label="Toggle translation"
+            aria-pressed={settings.translationsEnabled}
             title={settings.translationsEnabled ? 'Hide translation' : 'Show translation'}
             onClick={toggleTranslations}
           >
@@ -850,6 +961,7 @@ export default function LyricsDock({
                 : ''
             }`}
             aria-label="Toggle romanization"
+            aria-pressed={settings.romanizationEnabled || settings.pronunciationLeadEnabled}
             title={romanizeTitle}
             onClick={toggleRomanization}
             onContextMenu={(event) => {
@@ -964,6 +1076,7 @@ export default function LyricsDock({
           ref={effectsMenuRef}
           role="menu"
           aria-label="Lyrics animations"
+          onClick={(e) => e.stopPropagation()}
           style={{
             position: 'fixed',
             top: effectsMenuCoords.top,
@@ -987,6 +1100,55 @@ export default function LyricsDock({
             aria-hidden="true"
             style={{ height: 1, margin: '0 2px 6px', background: 'rgba(255,255,255,0.08)' }}
           />
+          <button
+            type="button"
+            role="menuitemcheckbox"
+            aria-checked={settings.pronunciationLeadEnabled}
+            title="Show pronunciation above original lyrics when available"
+            onClick={togglePronunciationLead}
+            style={{
+              display: 'flex',
+              width: '100%',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10,
+              padding: '7px 10px',
+              border: 0,
+              borderRadius: 9,
+              background: 'transparent',
+              color: 'inherit',
+              cursor: 'pointer',
+              font: 'inherit',
+              fontSize: 12.5,
+              textAlign: 'left'
+            }}
+          >
+            <span>Pronunciation lead</span>
+            <span
+              aria-hidden="true"
+              style={{
+                width: 28,
+                height: 16,
+                borderRadius: 8,
+                background: settings.pronunciationLeadEnabled ? '#d4a64a' : 'rgba(255,255,255,0.18)',
+                position: 'relative',
+                flex: '0 0 auto'
+              }}
+            >
+              <span
+                style={{
+                  position: 'absolute',
+                  top: 2,
+                  left: settings.pronunciationLeadEnabled ? 14 : 2,
+                  width: 12,
+                  height: 12,
+                  borderRadius: '50%',
+                  background: '#fff',
+                  transition: 'left 0.16s ease'
+                }}
+              />
+            </span>
+          </button>
           {EFFECT_TOGGLES.map((entry) => {
             const unsupported = entry.key === 'hdrHighlightEnabled' && !hdrSupported
             const checked = settings[entry.key]

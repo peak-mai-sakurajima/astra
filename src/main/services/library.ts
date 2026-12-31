@@ -9924,6 +9924,9 @@ export async function checkpointListeningSession(
   const segmentEndedAt = checkpoint.finalizeSegment || checkpoint.finalizeSession ? observedAt : null
   let qualifiedNow = false
 
+  const trackId = typeof track.id === 'number' && Number.isInteger(track.id) && track.id > 0
+    ? track.id
+    : null
   beginLibraryWriteTransaction()
   try {
     if (sessionListenedSeconds > 0 && readListeningHistoryStartedAt() === null) {
@@ -10020,7 +10023,7 @@ export async function checkpointListeningSession(
       [
         status.generation,
         sessionKey,
-        track.id,
+        trackId,
         track.path,
         track.title,
         track.artist,

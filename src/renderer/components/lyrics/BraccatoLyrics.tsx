@@ -72,10 +72,15 @@ function decorateRenderedLines(
 ): void {
   for (const line of lines) {
     line.lyricElement.querySelector(TRANSLATED_SELECTOR)?.remove()
+    const hadRomanized = Boolean(line.lyricElement.querySelector(ROMANIZED_SELECTOR))
     line.lyricElement.querySelector(ROMANIZED_SELECTOR)?.remove()
     line.lyricElement.removeAttribute('data-is-pronounce')
     // Prune any orphaned parts whose elements were inside the removed romanized line
+    const prevPartCount = line.parts.length
     line.parts = line.parts.filter((p) => line.lyricElement.contains(p.lyricElement))
+    if (hadRomanized && line.parts.length !== prevPartCount && line.isAnimating) {
+      line.isAnimating = false
+    }
   }
 
   let cueIndex = 0
@@ -125,6 +130,7 @@ function decorateRenderedLines(
           const timedRomanization = sourceParts
             ? buildSynthesizedTimedRomanization(pronunciation, sourceParts)
             : null
+          const prevPartCount = rendered.parts.length
           injectRomanization(
             document,
             rendered.lyricElement,
@@ -132,6 +138,11 @@ function decorateRenderedLines(
             pronunciation,
             timedRomanization
           )
+          // Mark animating lines stale when timed romanization parts are injected mid-line
+          // so the next tick immediately starts WAAPI highlight animations on the new spans.
+          if (rendered.isAnimating && rendered.parts.length !== prevPartCount) {
+            rendered.isAnimating = false
+          }
 
           const romanized = rendered.lyricElement.querySelector(ROMANIZED_SELECTOR)
           const main = rendered.lyricElement.querySelector(LINE_MAIN_SELECTOR)
@@ -377,7 +388,13 @@ export const BraccatoLyrics = memo(function BraccatoLyrics({
   )
   const renderableSyncedLines = useMemo(() => renderableLyrics(syncedLines), [syncedLines])
   const hasWordTiming = useMemo(
-    () => syncedLines.some((line) => (line.words?.length ?? 0) > 0),
+    () => syncedLines.some((line) => {
+      const words = line.words
+      if (!words || words.length === 0) return false
+      if (words.length > 1) return true
+      const only = words[0]
+      return typeof only.durationMs === 'number' && only.durationMs > 0 && only.text.trim() !== line.text.trim()
+    }),
     [syncedLines]
   )
   const richsyncEnabled = wordTimingEnabled && hasWordTiming
@@ -523,23 +540,41 @@ export const BraccatoLyrics = memo(function BraccatoLyrics({
     `${wordTimingEnabled}:${hasWordTiming}:${romanizationEnabled}:${pronunciationLeadEnabled}:${translationsEnabled}:${translationLanguagePriority.join(',')}:${isLatinNonEnglish}`
   ), [wordTimingEnabled, hasWordTiming, romanizationEnabled, pronunciationLeadEnabled, translationsEnabled, translationLanguagePriority, isLatinNonEnglish])
 
+  // Structural key omits translations/romanization/furigana so mid-song enrichment updates
+  // decorate lines in place without tearing down the DOM or resetting scroll position.
+  const lyricsStructureKey = useMemo(() => (
+    braccatoLyrics.map((line) => `${line.isInstrumental ? 'I' : 'L'}:${line.startTimeMs}:${line.durationMs}:${line.words}:${line.parts?.length ?? 0}`).join('|')
+  ), [braccatoLyrics])
+
+  const appliedStructureKeyRef = useRef<string | null>(null)
+
   useEffect(() => {
     const renderer = rendererRef.current
     if (!renderer) return
-    effectsRef.current?.reset()
-    depthBlurStateRef.current = { firstActive: -1, lastActive: -1, enabled: false }
     if (!isSynced) {
+      effectsRef.current?.reset()
+      depthBlurStateRef.current = { firstActive: -1, lastActive: -1, enabled: false }
+      appliedStructureKeyRef.current = null
       renderer.clear()
       dirtyRef.current = true
       scheduleFrameRef.current()
       return
     }
 
-    renderer.setLyrics(braccatoLyrics, {
-      mount: mountRef.current ?? undefined,
-      loaderVisible: lyricsIsLoading,
-      noLyrics: false
-    })
+    const structureChanged = appliedStructureKeyRef.current !== lyricsStructureKey
+      || renderer.lines.length !== braccatoLyrics.length
+
+    if (structureChanged) {
+      effectsRef.current?.reset()
+      depthBlurStateRef.current = { firstActive: -1, lastActive: -1, enabled: false }
+      renderer.setLyrics(braccatoLyrics, {
+        mount: mountRef.current ?? undefined,
+        loaderVisible: lyricsIsLoading,
+        noLyrics: false
+      })
+      appliedStructureKeyRef.current = lyricsStructureKey
+    }
+
     decorateRenderedLines(
       renderer.lines,
       renderableSyncedLines,
@@ -548,10 +583,13 @@ export const BraccatoLyrics = memo(function BraccatoLyrics({
       braccatoLyrics,
       richsyncEnabled
     )
+    if (!structureChanged) {
+      renderer.relayout()
+    }
     effectsRef.current?.invalidateLineCache()
     dirtyRef.current = true
     scheduleFrameRef.current()
-  }, [braccatoLyrics, lineDecorationKey, isLatinNonEnglish, isSynced, lyricsIsLoading, renderableSyncedLines, richsyncEnabled])
+  }, [braccatoLyrics, lyricsStructureKey, lineDecorationKey, isLatinNonEnglish, isSynced, lyricsIsLoading, renderableSyncedLines, richsyncEnabled])
 
   useEffect(() => {
     const viewport = viewportRef.current

@@ -2,7 +2,8 @@ import { UNISON_DEFAULT_BASE_URL, parseTtmlLyrics } from '../lyricsSorona'
 import type { LyricsLine, LyricsPoolSourceKey, LyricsTrackQuery } from '../../../types/lyrics'
 import { requestJson, isTransientStatus } from './http'
 import { buildPlainPayload, buildSyncedPayload } from './lrcText'
-import { defaultPoolFetch, extractPoolVideoId } from './types'
+import { defaultPoolFetch } from './types'
+import { resolvePoolVideoId } from './youtubeSearch'
 import type { LyricsPoolFetcher, PoolFetch } from './types'
 
 export interface UnisonFetcherOptions {
@@ -63,8 +64,9 @@ export function createUnisonFetcher(options: UnisonFetcherOptions = {}): LyricsP
   return {
     id: 'unison',
     async fetch(query, context) {
-      const videoId = extractPoolVideoId(query)
-      if (!videoId) return { kind: 'unsupported', message: 'Unison needs a YouTube Music track' }
+      const videoId = await resolvePoolVideoId(query, fetchImpl, context.signal)
+      if (context.signal.aborted) return { kind: 'timeout' }
+      if (!videoId) return { kind: 'unsupported', message: 'Unison needs a YouTube Music match' }
 
       const headers: Record<string, string> = { Accept: 'application/json' }
       if (keyId) headers['x-key-id'] = keyId

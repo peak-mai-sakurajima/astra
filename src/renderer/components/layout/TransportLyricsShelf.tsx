@@ -23,7 +23,8 @@ import {
   getLyricsLineSeekTimeSeconds,
   getSyncedLyricsDisplayLines,
   resolveSyncedLyricsTiming,
-  resolveLyricsBodyState
+  resolveLyricsBodyState,
+  shouldSkipAutoLyricsLoad
 } from '../../utils/lyricsPresentation'
 
 export default function TransportLyricsShelf() {
@@ -143,6 +144,7 @@ export default function TransportLyricsShelf() {
     const requestKey = getLyricsRequestKey(lyricsQuery)
     if (lastLyricsRequestKeyRef.current === requestKey) return
     lastLyricsRequestKeyRef.current = requestKey
+    if (shouldSkipAutoLyricsLoad(lyricsQuery, useLyricsStore.getState())) return
     void loadLyricsForTrack(lyricsQuery)
   }, [loadLyricsForTrack, lyricsQuery, showLyricsShelf])
 

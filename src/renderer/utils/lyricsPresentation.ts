@@ -50,8 +50,8 @@ export const DEFAULT_LYRICS_BODY_COPY: LyricsBodyCopy = {
   loadingMessage: 'Loading lyrics...',
   idleMessage: 'Lyrics are ready when a track is selected.',
   noReadableTextMessage: 'Lyrics were found, but no readable text is available.',
-  onlineDisabledMessage: 'No local or embedded lyrics found. Enable Online Lyrics Lookup in Settings to fetch from XLRCDB or LRCLIB.',
-  providerNotFoundMessage: 'No lyrics found on XLRCDB or LRCLIB for this track.',
+  onlineDisabledMessage: 'No local or embedded lyrics found. Enable Online Lyrics Lookup in Settings to fetch from online lyrics sources.',
+  providerNotFoundMessage: 'No lyrics found from online providers for this track.',
   providerUnavailableMessage: "Lyrics providers didn't respond in time. A retry may work.",
   embeddedMissingMessage: 'No local or embedded lyrics found for this track.'
 }
@@ -133,6 +133,24 @@ export function getActiveLyricsResult(
   if (!currentTrackPath) return null
   if (lyricsTrackPath !== currentTrackPath) return null
   return lyricsResult
+}
+
+export function shouldSkipAutoLyricsLoad(
+  query: LyricsTrackQuery | null,
+  state: {
+    currentTrackPath: string | null
+    lastQuery: LyricsTrackQuery | null
+    currentResult: LyricsLookupResult | null
+    isLoading: boolean
+  }
+): boolean {
+  if (!query) return false
+  const requestKey = getLyricsRequestKey(query)
+  return (
+    state.currentTrackPath === query.path
+    && getLyricsRequestKey(state.lastQuery) === requestKey
+    && (state.isLoading || state.currentResult?.status === 'hit')
+  )
 }
 
 export const LYRICS_INFERRED_GAP_THRESHOLD_MS = 10_000
@@ -346,8 +364,13 @@ export function getPreferredLyricsTranslation(
     .map((lang) => lang.trim().toLocaleLowerCase())
     .filter(Boolean)
   for (const preferredLang of normalizedPriority) {
-    const match = translations.find((translation) => translation.lang.toLocaleLowerCase() === preferredLang)
-    if (match) return match
+    const exactMatch = translations.find((translation) => translation.lang.trim().toLocaleLowerCase() === preferredLang)
+    if (exactMatch) return exactMatch
+    const base = preferredLang.split('-')[0]
+    if (base) {
+      const baseMatch = translations.find((translation) => translation.lang.trim().toLocaleLowerCase().split('-')[0] === base)
+      if (baseMatch) return baseMatch
+    }
   }
 
   return translations[0] ?? null

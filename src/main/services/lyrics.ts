@@ -455,7 +455,7 @@ export class LyricsService {
         enabled: true,
         provider: 'xlrcdb',
         lrclibBaseUrl: this.lrclibBaseUrl,
-        statusMessage: 'Online lyrics lookup is enabled with XLRCDB and LRCLIB fallback, but the last request failed.',
+        statusMessage: 'Online lyrics lookup is enabled across online lyrics providers, but the last request failed.',
         lastError: this.lastError
       }
     }
@@ -464,7 +464,7 @@ export class LyricsService {
       enabled: true,
       provider: 'xlrcdb',
       lrclibBaseUrl: this.lrclibBaseUrl,
-      statusMessage: 'Online lyrics lookup is enabled with XLRCDB and LRCLIB fallback.',
+      statusMessage: 'Online lyrics lookup is enabled across online lyrics providers.',
       lastError: null
     }
   }

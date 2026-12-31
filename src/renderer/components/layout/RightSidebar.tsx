@@ -4,6 +4,7 @@ import { useLibraryStore } from '../../stores/libraryStore'
 import { useUIStore } from '../../stores/uiStore'
 import { useLyricsStore } from '../../stores/lyricsStore'
 import { usePlaybackClock } from '../../hooks/usePlaybackClock'
+import { useLyricsEnrichment } from '../../hooks/useLyricsEnrichment'
 import { useAudioSettingsStore } from '../../stores/audioSettingsStore'
 import { useLyricsDisplaySettingsStore } from '../../stores/lyricsDisplaySettingsStore'
 import AlbumArtwork from '../library/AlbumArtwork'
@@ -15,7 +16,9 @@ import {
   getSyncedLyricsDisplayLines,
   resolveSyncedLyricsTiming,
   resolveLyricsBodyState,
-  INFO_SIDEBAR_LYRICS_BODY_COPY
+  INFO_SIDEBAR_LYRICS_BODY_COPY,
+  shouldSkipAutoLyricsLoad,
+  type SyncedLyricsDisplayLine
 } from '../../utils/lyricsPresentation'
 
 function formatDuration(seconds: number): string {
@@ -159,6 +162,140 @@ const WaveformBackground: FC<{ isPlaying: boolean }> = ({ isPlaying }) => {
   return <canvas ref={canvasRef} className="right-sidebar-waveform-canvas" aria-hidden="true" />
 }
 
+function RightSidebarLyricsSection({
+  rightSidebarTab,
+  displayedSyncedLines,
+  syncedLines,
+  duration,
+  effectiveDelayMs,
+  lyricsSyncOffsetSec,
+  lyricsIsLoading,
+  isPlaying,
+  onLineClick,
+  onExpand
+}: {
+  rightSidebarTab: 'split' | 'lyrics'
+  displayedSyncedLines: SyncedLyricsDisplayLine[]
+  syncedLines: Parameters<typeof resolveSyncedLyricsTiming>[0]
+  duration: number
+  effectiveDelayMs: number
+  lyricsSyncOffsetSec: number
+  lyricsIsLoading: boolean
+  isPlaying: boolean
+  onLineClick: (timestampMs: number) => void
+  onExpand: () => void
+}) {
+  useLyricsEnrichment()
+  const currentTime = usePlaybackClock(0.1)
+  const compensatedTime = useMemo(
+    () => getCompensatedLyricsTime(currentTime, duration, effectiveDelayMs, lyricsSyncOffsetSec),
+    [currentTime, duration, effectiveDelayMs, lyricsSyncOffsetSec]
+  )
+  const syncedTiming = useMemo(
+    () => resolveSyncedLyricsTiming(syncedLines, compensatedTime, { durationSeconds: duration }),
+    [compensatedTime, duration, syncedLines]
+  )
+  const activeLineIndex = syncedTiming?.activeLineIndex ?? -1
+  const activeLine = activeLineIndex >= 0 && activeLineIndex < displayedSyncedLines.length ? displayedSyncedLines[activeLineIndex] : null
+  const prevLine = activeLineIndex > 0 && activeLineIndex - 1 < displayedSyncedLines.length ? displayedSyncedLines[activeLineIndex - 1] : null
+  const nextLine = activeLineIndex >= 0 && activeLineIndex + 1 < displayedSyncedLines.length ? displayedSyncedLines[activeLineIndex + 1] : null
+
+  const onLineKeyDown = (timestampMs: number) => (event: React.KeyboardEvent) => {
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault()
+      onLineClick(timestampMs)
+    }
+  }
+
+  return (
+    <div className={`right-sidebar-lyrics-section ${rightSidebarTab === 'lyrics' ? 'is-full-view' : ''}`}>
+      <WaveformBackground isPlaying={isPlaying} />
+      <div className="right-sidebar-lyrics-header-actions">
+        <button
+          type="button"
+          className="right-sidebar-expand-btn"
+          onClick={onExpand}
+          title="Expand lyrics to fullscreen"
+          aria-label="Expand lyrics to fullscreen"
+        >
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+            <path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7" />
+          </svg>
+        </button>
+      </div>
+      <div className="right-sidebar-lyrics-body">
+        {displayedSyncedLines.length > 0 ? (
+          rightSidebarTab === 'lyrics' ? (
+            <div className="right-sidebar-lyrics-full-list">
+              {displayedSyncedLines.map((line, idx) => {
+                if (line.kind !== 'lyric') return null
+                const isCurrent = idx === activeLineIndex
+                const seekTimestampMs = line.timestampMs
+                return (
+                  <div
+                    key={`${idx}-${line.timestampMs}`}
+                    className={`right-sidebar-lyric-item ${isCurrent ? 'is-current' : 'is-inactive'}`}
+                    onClick={() => onLineClick(seekTimestampMs)}
+                    onKeyDown={onLineKeyDown(seekTimestampMs)}
+                    role="button"
+                    tabIndex={0}
+                  >
+                    {line.text}
+                  </div>
+                )
+              })}
+            </div>
+          ) : (
+            <div className="right-sidebar-lyrics-focused">
+              {prevLine && prevLine.kind === 'lyric' && (
+                <div
+                  className="right-sidebar-lyric-line is-prev"
+                  onClick={() => onLineClick(prevLine.timestampMs)}
+                  onKeyDown={onLineKeyDown(prevLine.timestampMs)}
+                  role="button"
+                  tabIndex={0}
+                >
+                  {prevLine.text}
+                </div>
+              )}
+              {activeLine && activeLine.kind === 'lyric' ? (
+                <div
+                  className="right-sidebar-lyric-line is-active-lyric"
+                  onClick={() => onLineClick(activeLine.timestampMs)}
+                  onKeyDown={onLineKeyDown(activeLine.timestampMs)}
+                  role="button"
+                  tabIndex={0}
+                >
+                  {activeLine.text}
+                </div>
+              ) : (
+                <div className="right-sidebar-lyric-line is-active-lyric is-instrumental">
+                  {'\u2022\u2022\u2022'}
+                </div>
+              )}
+              {nextLine && nextLine.kind === 'lyric' && (
+                <div
+                  className="right-sidebar-lyric-line is-next"
+                  onClick={() => onLineClick(nextLine.timestampMs)}
+                  onKeyDown={onLineKeyDown(nextLine.timestampMs)}
+                  role="button"
+                  tabIndex={0}
+                >
+                  {nextLine.text}
+                </div>
+              )}
+            </div>
+          )
+        ) : (
+          <div className="right-sidebar-lyrics-fallback">
+            {lyricsIsLoading ? 'Loading lyrics...' : 'No synchronized lyrics available'}
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
 export default function RightSidebar() {
   const currentTrack = usePlayerStore((s) => s.currentTrack)
   const duration = usePlayerStore((s) => s.duration)
@@ -176,9 +313,20 @@ export default function RightSidebar() {
   const toggleRightSidebar = useUIStore((s) => s.toggleRightSidebar)
   const rightSidebarTab = useUIStore((s) => s.rightSidebarTab)
   const setRightSidebarTab = useUIStore((s) => s.setRightSidebarTab)
+  const isFullscreen = useUIStore((s) => s.isFullscreen)
+  const setFullscreen = useUIStore((s) => s.setFullscreen)
+  const setFullscreenLyricsVisible = useUIStore((s) => s.setFullscreenLyricsVisible)
   const toggleFullscreenLyricsVisible = useUIStore((s) => s.toggleFullscreenLyricsVisible)
 
-  const currentTime = usePlaybackClock(0.1)
+  const handleExpandLyricsToFullscreen = useCallback(() => {
+    if (!isFullscreen) {
+      setFullscreen(true)
+      setFullscreenLyricsVisible(true)
+      return
+    }
+    toggleFullscreenLyricsVisible()
+  }, [isFullscreen, setFullscreen, setFullscreenLyricsVisible, toggleFullscreenLyricsVisible])
+
   const effectiveDelayMs = useAudioSettingsStore((s) => s.effectiveDelayMs)
   const lyricsSyncOffsetSec = useLyricsDisplaySettingsStore((s) => s.settings.syncOffsetSec)
   const spatialMode = useAudioSettingsStore((s) => s.spatialMode)
@@ -209,9 +357,9 @@ export default function RightSidebar() {
   )
 
   useEffect(() => {
-    if (lyricsQuery) {
-      void loadLyricsForTrack(lyricsQuery)
-    }
+    if (!lyricsQuery) return
+    if (shouldSkipAutoLyricsLoad(lyricsQuery, useLyricsStore.getState())) return
+    void loadLyricsForTrack(lyricsQuery)
   }, [lyricsQuery, loadLyricsForTrack])
 
   const bodyState = useMemo(() => resolveLyricsBodyState({
@@ -227,19 +375,6 @@ export default function RightSidebar() {
     () => getSyncedLyricsDisplayLines(syncedLines, { durationSeconds: duration }),
     [duration, syncedLines]
   )
-  const compensatedTime = useMemo(
-    () => getCompensatedLyricsTime(currentTime, duration, effectiveDelayMs, lyricsSyncOffsetSec),
-    [currentTime, duration, effectiveDelayMs, lyricsSyncOffsetSec]
-  )
-  const syncedTiming = useMemo(
-    () => resolveSyncedLyricsTiming(syncedLines, compensatedTime, { durationSeconds: duration }),
-    [compensatedTime, duration, syncedLines]
-  )
-
-  const activeLineIndex = syncedTiming?.activeLineIndex ?? -1
-  const activeLine = activeLineIndex >= 0 && activeLineIndex < displayedSyncedLines.length ? displayedSyncedLines[activeLineIndex] : null
-  const prevLine = activeLineIndex > 0 && activeLineIndex - 1 < displayedSyncedLines.length ? displayedSyncedLines[activeLineIndex - 1] : null
-  const nextLine = activeLineIndex >= 0 && activeLineIndex + 1 < displayedSyncedLines.length ? displayedSyncedLines[activeLineIndex + 1] : null
 
   const handleLineClick = useCallback((timestampMs: number) => {
     const seekSeconds = getLyricsLineSeekTimeSeconds(timestampMs, duration, effectiveDelayMs, lyricsSyncOffsetSec)
@@ -480,88 +615,18 @@ export default function RightSidebar() {
 
         {/* Live Synced Lyrics Section (shown in 'split' or 'lyrics' tab) */}
         {(rightSidebarTab === 'split' || rightSidebarTab === 'lyrics') && (
-          <div className={`right-sidebar-lyrics-section ${rightSidebarTab === 'lyrics' ? 'is-full-view' : ''}`}>
-            {/* Waveform Canvas Background */}
-            <WaveformBackground isPlaying={isPlaying} />
-
-            {/* Expand / Fullscreen Lyrics Button in Top Right */}
-            <div className="right-sidebar-lyrics-header-actions">
-              <button
-                type="button"
-                className="right-sidebar-expand-btn"
-                onClick={toggleFullscreenLyricsVisible}
-                title="Expand lyrics to fullscreen"
-                aria-label="Expand lyrics to fullscreen"
-              >
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7" />
-                </svg>
-              </button>
-            </div>
-
-            {/* Synced Lyrics Body */}
-            <div className="right-sidebar-lyrics-body">
-              {displayedSyncedLines.length > 0 ? (
-                rightSidebarTab === 'lyrics' ? (
-                  /* Full scrollable list in Lyrics-only tab */
-                  <div className="right-sidebar-lyrics-full-list">
-                    {displayedSyncedLines.map((line, idx) => {
-                      if (line.kind !== 'lyric') return null
-                      const isCurrent = idx === activeLineIndex
-                      const seekTimestampMs = line.timestampMs
-                      return (
-                        <div
-                          key={`${idx}-${line.timestampMs}`}
-                          className={`right-sidebar-lyric-item ${isCurrent ? 'is-current' : 'is-inactive'}`}
-                          onClick={() => handleLineClick(seekTimestampMs)}
-                          role="button"
-                          tabIndex={0}
-                        >
-                          {line.text}
-                        </div>
-                      )
-                    })}
-                  </div>
-                ) : (
-                  /* Compact 3-line synced focus in Split tab */
-                  <div className="right-sidebar-lyrics-focused">
-                    {prevLine && prevLine.kind === 'lyric' && (
-                      <div
-                        className="right-sidebar-lyric-line is-prev"
-                        onClick={() => handleLineClick(prevLine.timestampMs)}
-                      >
-                        {prevLine.text}
-                      </div>
-                    )}
-                    {activeLine && activeLine.kind === 'lyric' ? (
-                      <div
-                        className="right-sidebar-lyric-line is-active-lyric"
-                        onClick={() => handleLineClick(activeLine.timestampMs)}
-                      >
-                        {activeLine.text}
-                      </div>
-                    ) : (
-                      <div className="right-sidebar-lyric-line is-active-lyric is-instrumental">
-                        â€¢â€¢â€¢
-                      </div>
-                    )}
-                    {nextLine && nextLine.kind === 'lyric' && (
-                      <div
-                        className="right-sidebar-lyric-line is-next"
-                        onClick={() => handleLineClick(nextLine.timestampMs)}
-                      >
-                        {nextLine.text}
-                      </div>
-                    )}
-                  </div>
-                )
-              ) : (
-                <div className="right-sidebar-lyrics-fallback">
-                  {lyricsIsLoading ? 'Loading lyrics...' : 'No synchronized lyrics available'}
-                </div>
-              )}
-            </div>
-          </div>
+          <RightSidebarLyricsSection
+            rightSidebarTab={rightSidebarTab}
+            displayedSyncedLines={displayedSyncedLines}
+            syncedLines={syncedLines}
+            duration={duration}
+            effectiveDelayMs={effectiveDelayMs}
+            lyricsSyncOffsetSec={lyricsSyncOffsetSec}
+            lyricsIsLoading={lyricsIsLoading}
+            isPlaying={isPlaying}
+            onLineClick={handleLineClick}
+            onExpand={handleExpandLyricsToFullscreen}
+          />
         )}
 
         {/* Audiophile Track Specs Section */}

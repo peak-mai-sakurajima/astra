@@ -2309,6 +2309,19 @@ test('associated metadata prefers cached artwork hashes over embedded data URLs'
   assert.equal(Object.hasOwn(merged as unknown as Record<string, unknown>, 'artworkData'), false)
 })
 
+test('associated metadata ignores URI-like format values so stream readouts stay clean', () => {
+  const merged = mergeAssociatedTrackMetadata(makeTrack('youtube_music://VOFYXpRUNfM', {
+    origin: 'associated-external',
+    sourceType: 'youtube_music',
+    format: 'opus'
+  }), {
+    title: 'Animal',
+    format: 'youtube_music://vofyxprunfm'
+  })
+
+  assert.equal(merged.format, 'opus')
+})
+
 test('gapless prebuffer delay waits until the late handoff window', () => {
   assert.equal(getGaplessPrebufferDelayMs(0, 180), 165_000)
   assert.equal(getGaplessPrebufferDelayMs(164.6, 180), 400)
@@ -7987,4 +8000,22 @@ test('startPlaybackContext hydrations resolve YouTube Music queue entries', asyn
       ;(globalThis as any).window.electronAPI = originalElectronAPI
     }
   }
+})
+
+test('createQueueEntryFromTrack caches YouTube Music artwork thumbnail before stripping artworkData', () => {
+  const track: Track = makeTrack('youtube_music://artTest12345', {
+    title: 'Artwork Track',
+    artist: 'Artwork Artist',
+    album: 'Artwork Album',
+    duration: 215,
+    format: 'opus',
+    sourceType: 'youtube_music',
+    artworkData: 'https://i.ytimg.com/vi/artTest12345/hq720.jpg'
+  })
+
+  const entry = createQueueEntryFromTrack(track)
+  assert.equal('artworkData' in entry.snapshot, false)
+  const cached = getCachedYouTubeMusicMetadata(track.path)
+  assert.equal(cached?.thumbnailUrl, 'https://i.ytimg.com/vi/artTest12345/hq720.jpg')
+  assert.equal(cached?.title, 'Artwork Track')
 })

@@ -131,8 +131,13 @@ export function selectLyricsTranslation(
   for (const language of translationLanguagePriority) {
     const normalized = language.trim().toLowerCase()
     if (normalized.length === 0) continue
-    const match = entries.find((entry) => entry.lang.trim().toLowerCase() === normalized)
-    if (match) return match
+    const exactMatch = entries.find((entry) => entry.lang.trim().toLowerCase() === normalized)
+    if (exactMatch) return exactMatch
+    const base = normalized.split('-')[0]
+    if (base) {
+      const baseMatch = entries.find((entry) => entry.lang.trim().toLowerCase().split('-')[0] === base)
+      if (baseMatch) return baseMatch
+    }
   }
 
   return entries[0]
@@ -275,22 +280,31 @@ export function buildSynthesizedTimedRomanization(
       isBackground: sourceParts[i].isBackground
     }))
   }
-  return words.map((w, i) => {
-    const fraction = i / words.length
-    const srcIdx = Math.min(sourceParts.length - 1, Math.floor(fraction * sourceParts.length))
+  // Partition words monotonically across sourceParts so every bucket splits its own span cleanly.
+  const buckets: string[][] = Array.from({ length: sourceParts.length }, () => [])
+  for (let i = 0; i < words.length; i += 1) {
+    const srcIdx = Math.min(sourceParts.length - 1, Math.floor((i * sourceParts.length) / words.length))
+    buckets[srcIdx].push(words[i])
+  }
+
+  const timed: LyricPart[] = []
+  let emitted = 0
+  for (let srcIdx = 0; srcIdx < sourceParts.length; srcIdx += 1) {
+    const bucket = buckets[srcIdx]
+    if (bucket.length === 0) continue
     const src = sourceParts[srcIdx]
     const srcDuration = src.durationMs || 0
-    const wordsInSrc = Math.max(1, Math.round(words.length / sourceParts.length))
-    const subIdx = i % wordsInSrc
-    const subDuration = Math.round(srcDuration / wordsInSrc)
-    const startTimeMs = src.startTimeMs + subIdx * subDuration
-    const durationMs =
-      subIdx === wordsInSrc - 1 ? Math.max(0, src.startTimeMs + srcDuration - startTimeMs) : subDuration
-    return {
-      words: i < words.length - 1 ? `${w} ` : w,
-      startTimeMs,
-      durationMs,
-      isBackground: src.isBackground
+    for (let subIdx = 0; subIdx < bucket.length; subIdx += 1) {
+      const startOffset = Math.round((srcDuration * subIdx) / bucket.length)
+      const endOffset = Math.round((srcDuration * (subIdx + 1)) / bucket.length)
+      timed.push({
+        words: emitted < words.length - 1 ? `${bucket[subIdx]} ` : bucket[subIdx],
+        startTimeMs: src.startTimeMs + startOffset,
+        durationMs: Math.max(0, endOffset - startOffset),
+        isBackground: src.isBackground
+      })
+      emitted += 1
     }
-  })
+  }
+  return timed
 }

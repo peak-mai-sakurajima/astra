@@ -45,7 +45,7 @@ const CLIENTS: Record<InnertubeClient, {
 export async function callInnertube(
   fetchImpl: PoolFetch,
   client: InnertubeClient,
-  endpoint: 'player' | 'next' | 'browse',
+  endpoint: 'player' | 'next' | 'browse' | 'search',
   payload: Record<string, unknown>,
   signal: AbortSignal
 ): Promise<HttpOutcome<unknown>> {

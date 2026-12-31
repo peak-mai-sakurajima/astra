@@ -13,6 +13,14 @@ export const KANA_MAP: Record<string, string> = {
   '\u3058\u3083': 'ja', '\u3058\u3085': 'ju', '\u3058\u3087': 'jo',
   '\u3073\u3083': 'bya', '\u3073\u3085': 'byu', '\u3073\u3087': 'byo',
   '\u3074\u3083': 'pya', '\u3074\u3085': 'pyu', '\u3074\u3087': 'pyo',
+  // Extended foreign-word digraphs (katakana converted to hiragana before lookup)
+  '\u3067\u3043': 'di', '\u3067\u3085': 'dyu', '\u3066\u3043': 'ti', '\u3066\u3085': 'tyu',
+  '\u3068\u3045': 'tu', '\u3069\u3045': 'du',
+  '\u3057\u3047': 'she', '\u3058\u3047': 'je', '\u3061\u3047': 'che',
+  '\u3064\u3041': 'tsa', '\u3064\u3043': 'tsi', '\u3064\u3047': 'tse', '\u3064\u3049': 'tso',
+  '\u3075\u3041': 'fa', '\u3075\u3043': 'fi', '\u3075\u3047': 'fe', '\u3075\u3049': 'fo', '\u3075\u3085': 'fyu',
+  '\u3046\u3043': 'wi', '\u3046\u3047': 'we', '\u3046\u3049': 'wo',
+  '\u3094\u3041': 'va', '\u3094\u3043': 'vi', '\u3094\u3047': 've', '\u3094\u3049': 'vo', '\u3094': 'vu',
   '\u3042': 'a', '\u3044': 'i', '\u3046': 'u', '\u3048': 'e', '\u304a': 'o',
   '\u304b': 'ka', '\u304d': 'ki', '\u304f': 'ku', '\u3051': 'ke', '\u3053': 'ko',
   '\u3055': 'sa', '\u3057': 'shi', '\u3059': 'su', '\u305b': 'se', '\u305d': 'so',
@@ -299,27 +307,8 @@ export function isLyricsWrittenInLatinNonEnglish(
   const hasNonLatin = lines.some((line) => line.text && NON_LATIN_SCRIPT_PATTERN.test(line.text))
   if (hasNonLatin) return false
 
-  // Signal 1: Check for an English or preferred translation whose text differs from the line text
-  let hasDistinctEnglishTranslation = false
-  for (const line of lines) {
-    if (!line.translations || line.translations.length === 0) continue
-    const enTranslation = line.translations.find((t) => {
-      const lang = t.lang.trim().toLowerCase()
-      const pref = preferredTranslationLanguage.trim().toLowerCase()
-      return lang.startsWith(pref) || lang.startsWith('en')
-    })
-    if (
-      enTranslation &&
-      enTranslation.text.trim().length > 0 &&
-      normalizeForComparison(enTranslation.text) !== normalizeForComparison(line.text)
-    ) {
-      hasDistinctEnglishTranslation = true
-      break
-    }
-  }
-  if (hasDistinctEnglishTranslation) return true
-
-  // Signal 2: Check word tokens across lines against Romaji/foreign vocabulary vs English stopwords
+  // Count Romaji/foreign vocabulary vs common English stopwords first so paraphrased
+  // English translations cannot misclassify English songs as Latinized non-English.
   let romajiCount = 0
   let englishCount = 0
 
@@ -331,5 +320,27 @@ export function isLyricsWrittenInLatinNonEnglish(
     }
   }
 
+  // Signal 1: Distinct English translation only applies when the preferred language is English
+  // (or translation is explicitly English) and the source text is not predominantly English words.
+  const prefLower = preferredTranslationLanguage.trim().toLowerCase()
+  const checkEnglishTranslation = prefLower.startsWith('en')
+  if (checkEnglishTranslation && !(englishCount >= 3 && englishCount > romajiCount * 2)) {
+    let translatedCount = 0
+    let distinctCount = 0
+    for (const line of lines) {
+      if (!line.translations || line.translations.length === 0) continue
+      const enTranslation = line.translations.find((t) => t.lang.trim().toLowerCase().startsWith('en'))
+      if (!enTranslation || !enTranslation.text.trim()) continue
+      translatedCount += 1
+      if (normalizeForComparison(enTranslation.text) !== normalizeForComparison(line.text)) {
+        distinctCount += 1
+      }
+    }
+    if (distinctCount >= 1 && (translatedCount <= 2 || distinctCount / translatedCount >= 0.5)) {
+      return true
+    }
+  }
+
+  // Signal 2: Token frequency heuristic
   return (romajiCount >= 1 && englishCount === 0) || (romajiCount >= 2 && romajiCount > englishCount)
 }

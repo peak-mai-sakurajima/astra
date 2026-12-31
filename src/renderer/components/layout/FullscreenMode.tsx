@@ -28,7 +28,8 @@ import {
   getLyricsRequestKey,
   getSyncedLyricsDisplayLines,
   resolveLyricsBodyState,
-  resolveSyncedLyricsTiming
+  resolveSyncedLyricsTiming,
+  shouldSkipAutoLyricsLoad
 } from '../../utils/lyricsPresentation'
 import type { Track } from '../../types/audio'
 
@@ -623,6 +624,7 @@ export default function FullscreenMode({ presencePhase }: { presencePhase: Prese
     const requestKey = getLyricsRequestKey(lyricsQuery)
     if (lastLyricsRequestKeyRef.current === requestKey) return
     lastLyricsRequestKeyRef.current = requestKey
+    if (shouldSkipAutoLyricsLoad(lyricsQuery, useLyricsStore.getState())) return
     void loadLyricsForTrack(lyricsQuery)
   }, [loadLyricsForTrack, lyricsQuery, showLyricsDock])
 

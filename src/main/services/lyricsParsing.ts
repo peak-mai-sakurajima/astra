@@ -74,16 +74,26 @@ function sanitizeWords(raw: unknown): LyricsWord[] {
   const words: LyricsWord[] = []
   for (const entry of raw) {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue
-    const record = entry as { timestampMs?: unknown; timestamp?: unknown; text?: unknown; furigana?: unknown }
+    const record = entry as {
+      timestampMs?: unknown
+      timestamp?: unknown
+      durationMs?: unknown
+      text?: unknown
+      furigana?: unknown
+    }
     if (typeof record.text !== 'string') continue
     const timestampMs = normalizeTimestampMs(record.timestampMs ?? record.timestamp)
     if (timestampMs === null) continue
     const text = record.text
     if (!text.trim()) continue
+    const durationMs = typeof record.durationMs === 'number' && Number.isFinite(record.durationMs) && record.durationMs > 0
+      ? Math.floor(record.durationMs)
+      : undefined
     const furigana = sanitizeFurigana(record.furigana, text)
 
     words.push({
       timestampMs,
+      ...(durationMs !== undefined ? { durationMs } : {}),
       text,
       ...(furigana.length > 0 ? { furigana } : {})
     })
@@ -118,6 +128,7 @@ function normalizeWordBoundaryWhitespace(words: LyricsWord[]): LyricsWord[] {
 
     return {
       timestampMs: word.timestampMs,
+      ...(word.durationMs !== undefined ? { durationMs: word.durationMs } : {}),
       text,
       ...(furigana.length > 0 ? { furigana } : {})
     }
@@ -322,7 +333,16 @@ export function createLyricsPayload(
         format === 'xlrc' ? XLRC_PARSE_OPTIONS : LRC_PARSE_OPTIONS
       )
     : []
-  const sourceLines = parsedSyncedLines.length > 0 ? parsedSyncedLines : syncedLines
+  const hasRichCallerLines = syncedLines.some((line) => (
+    (line.words?.length ?? 0) > 0
+    || (line.translations?.length ?? 0) > 0
+    || (line.furigana?.length ?? 0) > 0
+    || Boolean(line.romanization)
+    || typeof line.endTimestampMs === 'number'
+  ))
+  const sourceLines = hasRichCallerLines
+    ? syncedLines
+    : (parsedSyncedLines.length > 0 ? parsedSyncedLines : syncedLines)
   const normalizedLines = sanitizeLyricsLines(sourceLines)
 
   if (!normalizedPlain && !normalizedSynced && normalizedLines.length === 0) {

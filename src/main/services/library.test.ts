@@ -564,6 +564,26 @@ test('online listening sessions replace placeholder IDs with resolved metadata',
   assert.equal(preserved?.artist, 'ded reception')
   assert.equal(preserved?.album, 'all in all - Single')
   assert.equal(preserved?.duration, 183)
+
+  // Re-checkpointing an online track after getTrackByPath synthesizes id: 0 must not fail FK checks.
+  const replay = await library.checkpointListeningSession({
+    generation: status.generation,
+    sessionKey: 'ytm-session-replay',
+    segmentKey: 'ytm-segment-replay',
+    trackPath,
+    sourcePlaylistId: null,
+    title: 'all in all',
+    artist: 'ded reception',
+    album: 'all in all - Single',
+    sessionStartedAt: 2_100_000,
+    segmentStartedAt: 2_100_000,
+    observedAt: 2_115_000,
+    sessionListenedSeconds: 15,
+    segmentListenedSeconds: 15,
+    trackDurationSeconds: 183,
+    qualificationEligible: true
+  })
+  assert.equal(replay.accepted, true)
 })
 
 test('short-track qualification requires natural completion and uses a bounded tolerance', async (t) => {

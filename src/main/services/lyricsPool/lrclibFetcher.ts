@@ -1,7 +1,7 @@
 import type { LyricsPoolSourceKey } from '../../../types/lyrics'
 import type { LrclibLookupResult } from '../lyricsLrclib'
 import { buildPlainPayload } from './lrcText'
-import { stripWordTiming } from './types'
+import { hasWordTiming, stripWordTiming } from './types'
 import type { LyricsPoolFetcher, PoolHitEntry } from './types'
 
 export interface LrclibFetcherLookup {
@@ -27,6 +27,13 @@ export function createLrclibFetcher(coordinator: LrclibFetcherLookup): LyricsPoo
 
       const entries: PoolHitEntry[] = []
       if (result.lyrics.syncedLines.length > 0) {
+        if (hasWordTiming(result.lyrics)) {
+          const richKey: LyricsPoolSourceKey = 'lrclib-richsynced'
+          entries.push({
+            key: richKey,
+            lyrics: { ...result.lyrics, source: 'lrclib', provider: 'lrclib', sourceKey: richKey }
+          })
+        }
         const key: LyricsPoolSourceKey = 'lrclib-synced'
         entries.push({
           key,

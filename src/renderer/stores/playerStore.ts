@@ -743,6 +743,40 @@ export function createFallbackQueueTrackSnapshot(trackPath: string): QueueTrackS
 
 export function createQueueEntryFromTrack(track: Track): QueueTrackEntry {
   let sanitizedTrack = track
+  const isYtm = track.sourceType === 'youtube_music' || track.path.startsWith('youtube_music://') || track.path.startsWith('ytm-')
+  if (isYtm) {
+    const videoId = extractYouTubeMusicId(track.path)
+    if (!isPlaceholderYouTubeTitle(track.title, videoId)) {
+      setCachedYouTubeMusicMetadata(track.path, {
+        title: track.title,
+        artist: track.artist,
+        album: track.album,
+        duration: track.duration,
+        format: track.format || 'opus',
+        bitDepth: track.bitDepth,
+        sampleRate: track.sampleRate,
+        channels: track.channels,
+        thumbnailUrl: track.artworkData
+      })
+    } else {
+      const cached = getCachedYouTubeMusicMetadata(track.path)
+      if (cached) {
+        sanitizedTrack = {
+          ...track,
+          title: cached.title,
+          artist: cached.artist,
+          album: cached.album || track.album,
+          duration: cached.duration || track.duration,
+          format: cached.format || track.format || 'opus',
+          bitDepth: cached.bitDepth ?? track.bitDepth,
+          sampleRate: cached.sampleRate ?? track.sampleRate,
+          channels: cached.channels ?? track.channels,
+          artworkData: cached.thumbnailUrl || track.artworkData,
+          sourceType: 'youtube_music'
+        }
+      }
+    }
+  }
   const isAm = track.sourceType === 'apple_music' || track.path.startsWith('apple_music://') || track.path.startsWith('am-')
   if (isAm) {
     const isNumeric = Boolean(track.title && /^\d+$/.test(track.title))
@@ -1164,7 +1198,10 @@ export function mergeAssociatedTrackMetadata(track: Track, metadata: AssociatedA
     duration: typeof metadata.duration === 'number' && Number.isFinite(metadata.duration) && metadata.duration > 0
       ? metadata.duration
       : track.duration,
-    format: metadata.format?.trim() || track.format,
+    format: (() => {
+      const candidate = metadata.format?.trim()
+      return candidate && !candidate.includes('://') ? candidate : track.format
+    })(),
     ...(nextArtworkHash
       ? { artworkHash: nextArtworkHash }
       : nextArtworkData

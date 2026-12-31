@@ -199,6 +199,9 @@ test('sustained vocal emphasis sets attributes and clears cleanly when paused or
     effects.tick(2.4, true)
     assert.equal(w1.getAttribute('data-sustained-vocal'), 'active')
     assert.equal(h1.getAttribute('data-sustained-vocal'), 'active')
+    assert.notEqual(w1.style.getPropertyValue('text-shadow'), 'none')
+    assert.ok(w1.style.getPropertyValue('text-shadow').includes('rgba('))
+    assert.equal(h1.style.getPropertyValue('text-shadow'), 'none')
     assert.equal(w0.getAttribute('data-sustained-neighbor'), 'true')
     assert.equal(prevLineEl.getAttribute('data-sustained-displaced'), 'above')
     assert.equal(nextLineEl.getAttribute('data-sustained-displaced'), 'below')
@@ -266,6 +269,54 @@ test('lyric thread performs DOM measurements once per active part without thrash
     effects.tick(1.2, true)
     assert.equal(wordEl.animateCalls, 2)
 
+    effects.destroy()
+  })
+})
+
+test('pronunciation lead scales paired romanized highlight element in lockstep without shadow', () => {
+  withMockDom(() => {
+    const container = createMockElement('div', ['braccato-lyrics'])
+    container.setAttribute('data-pronunciation-lead', 'true')
+    const lineEl = createMockElement('div', ['blyrics--line', 'blyrics--active'])
+    lineEl.setAttribute('data-pronunciation-lead', 'true')
+    const romLine = createMockElement('div', ['blyrics--romanized'])
+    Object.setPrototypeOf(romLine, (globalThis as any).HTMLElement.prototype)
+    const romBase = createMockElement('span', ['blyrics--word'])
+    const romHighlight = createMockElement('span', ['blyrics--word', 'blyrics-word-highlight'])
+    romLine.querySelectorAll = (selector: string) => {
+      if (selector === '.blyrics--word:not(.blyrics-word-highlight)') return [romBase]
+      if (selector === '.blyrics-word-highlight') return [romHighlight]
+      return []
+    }
+    lineEl.appendChild(romLine)
+
+    const w0 = createMockElement('span', ['blyrics--word'])
+    const h0 = createMockElement('span', ['blyrics--word', 'blyrics-word-highlight'])
+    const lines: LineData[] = [{
+      lyricElement: lineEl,
+      time: 1,
+      duration: 3,
+      parts: [{ lyricElement: w0, highlightElement: h0, time: 1, duration: 2.0, wobbleElements: [] }],
+      isScrolled: false,
+      isSelected: true,
+      isAnimating: true,
+      animations: [],
+      decorations: new Map()
+    } as unknown as LineData]
+
+    const effects = new LyricsEffects({
+      getLines: () => lines,
+      getContainer: () => container,
+      getSettings: () => ({ ...DEFAULT_SETTINGS, lyricThreadEnabled: false }),
+      prefersReducedMotion: () => false
+    })
+
+    effects.tick(2.0, true)
+    assert.equal(romBase.getAttribute('data-sustained-vocal'), 'active')
+    assert.equal(romHighlight.getAttribute('data-sustained-vocal'), 'active')
+    assert.equal(romHighlight.style.getPropertyValue('transform'), romBase.style.getPropertyValue('transform'))
+    assert.ok(romBase.style.getPropertyValue('text-shadow').includes('rgba('))
+    assert.equal(romHighlight.style.getPropertyValue('text-shadow'), 'none')
     effects.destroy()
   })
 })

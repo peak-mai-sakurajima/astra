@@ -21,7 +21,8 @@ import {
   getSyncedLyricsDisplayLines,
   INFO_SIDEBAR_LYRICS_BODY_COPY,
   resolveSyncedLyricsTiming,
-  resolveLyricsBodyState
+  resolveLyricsBodyState,
+  shouldSkipAutoLyricsLoad
 } from '../../utils/lyricsPresentation'
 
 type InfoSidebarTab = 'info' | 'lyrics'
@@ -96,6 +97,7 @@ export default function InfoSidebar() {
 
   useEffect(() => {
     if (activeTab !== 'lyrics') return
+    if (shouldSkipAutoLyricsLoad(lyricsQuery, useLyricsStore.getState())) return
     void loadLyricsForTrack(lyricsQuery)
   }, [activeTab, lyricsQuery, loadLyricsForTrack])
 
@@ -120,7 +122,7 @@ export default function InfoSidebar() {
         <>
           <p className="info-lyrics-meta">
             Source: {bodyState.sourceLabel}
-            {' â€¢ Synced'}
+            {' \u2022 Synced'}
             {bodyState.cached ? ' (cached)' : ''}
           </p>
 
@@ -165,7 +167,7 @@ export default function InfoSidebar() {
         <>
           <p className="info-lyrics-meta">
             Source: {bodyState.sourceLabel}
-            {' â€¢ Unsynced'}
+            {' \u2022 Unsynced'}
             {bodyState.cached ? ' (cached)' : ''}
           </p>
           <pre className="info-lyrics-plain">{bodyState.plainLyrics}</pre>
@@ -178,7 +180,7 @@ export default function InfoSidebar() {
         <>
           <p className="info-lyrics-meta">
             Source: {bodyState.sourceLabel}
-            {' â€¢ Unsynced'}
+            {' \u2022 Unsynced'}
             {bodyState.cached ? ' (cached)' : ''}
           </p>
           <div className="info-lyrics-state">

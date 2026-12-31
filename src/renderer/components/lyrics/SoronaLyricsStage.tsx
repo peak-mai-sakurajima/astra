@@ -160,6 +160,23 @@ export function SoronaLyricsPane({ onExpand }: SoronaLyricsPaneProps) {
   )
 }
 
+function FullscreenProgress({ duration }: { duration: number }) {
+  const currentTime = usePlaybackClock(0.25)
+  const progress = duration > 0 ? Math.max(0, Math.min(1, currentTime / duration)) : 0
+  return (
+    <div className="sorona-fullscreen-progress">
+      <span>{formatTime(currentTime)}</span>
+      <div className="sorona-fullscreen-progress-track">
+        <div
+          className="sorona-fullscreen-progress-fill"
+          style={{ transform: `scaleX(${progress})` }}
+        />
+      </div>
+      <span>{formatTime(duration)}</span>
+    </div>
+  )
+}
+
 export function SoronaLyricsFullscreen({ onCollapse }: SoronaLyricsFullscreenProps) {
   const [isRefreshing, setIsRefreshing] = useState(false)
   const syncOffsetSec = useLyricsDisplaySettingsStore((state) => state.settings.syncOffsetSec)
@@ -176,10 +193,8 @@ export function SoronaLyricsFullscreen({ onCollapse }: SoronaLyricsFullscreenPro
   const toggleRepeat = usePlayerStore((state) => state.toggleRepeat)
   const resolvedQueueLength = usePlayerStore((state) => state.getResolvedQueueLength())
   const refreshForTrack = useLyricsStore((state) => state.refreshForTrack)
-  const currentTime = usePlaybackClock(0.25)
   const isPlaying = playbackState === 'playing'
   const isLoadingTrack = playbackState === 'loading'
-  const progress = duration > 0 ? Math.max(0, Math.min(1, currentTime / duration)) : 0
   const backdropImage = currentTrack?.artworkData
     ? `url("${currentTrack.artworkData}")`
     : undefined
@@ -266,16 +281,7 @@ export function SoronaLyricsFullscreen({ onCollapse }: SoronaLyricsFullscreenPro
             <p className="sorona-fullscreen-album">{currentTrack?.album ?? '-'}</p>
           </div>
 
-          <div className="sorona-fullscreen-progress">
-            <span>{formatTime(currentTime)}</span>
-            <div className="sorona-fullscreen-progress-track">
-              <div
-                className="sorona-fullscreen-progress-fill"
-                style={{ transform: `scaleX(${progress})` }}
-              />
-            </div>
-            <span>{formatTime(duration)}</span>
-          </div>
+          <FullscreenProgress duration={duration} />
 
           <div className="sorona-fullscreen-controls">
             <button

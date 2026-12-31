@@ -120,13 +120,15 @@ function mergeTranslations(
 ): LyricsTranslation[] {
   const cleaned = text.trim()
   const baseTarget = baseLanguageCode(lang)
-  const list = [...(existing ?? [])]
-  const matchIdx = list.findIndex((entry) => baseLanguageCode(entry.lang) === baseTarget)
+  const current = existing ?? []
+  const matchIdx = current.findIndex((entry) => baseLanguageCode(entry.lang) === baseTarget)
   if (matchIdx >= 0) {
-    return list
+    if (current[matchIdx].text.trim().length > 0) return current
+    const replaced = [...current]
+    replaced[matchIdx] = { lang, text: cleaned }
+    return replaced
   }
-  list.push({ lang, text: cleaned })
-  return list
+  return [...current, { lang, text: cleaned }]
 }
 
 export function putLyricsResultInCache(
@@ -308,12 +310,20 @@ export const useLyricsStore = create<LyricsStore>((set, get) => {
 
     discoverSources: async (query) => {
       const trackPath = normalizeTrackPath(query?.path)
-      const discoverId = activeDiscoverId + 1
-      activeDiscoverId = discoverId
       if (!query || !trackPath) {
+        activeDiscoverId += 1
         set({ discoveredSources: [], sourceReports: [], discoveredTrackPath: null, isDiscoveringSources: false })
         return []
       }
+      const existing = get()
+      if (
+        existing.discoveredTrackPath === trackPath &&
+        (existing.isDiscoveringSources || existing.sourceReports.length > 0)
+      ) {
+        return existing.discoveredSources
+      }
+      const discoverId = activeDiscoverId + 1
+      activeDiscoverId = discoverId
       set({ isDiscoveringSources: true, discoveredTrackPath: trackPath, discoveredSources: [], sourceReports: [] })
       try {
         const lyricsApi = window.electronAPI.lyrics
@@ -436,7 +446,13 @@ export const useLyricsStore = create<LyricsStore>((set, get) => {
           }
         }
         const result = await window.electronAPI.lyrics.refreshForTrack(query)
-        return applyTrackResult(requestId, trackPath, result)
+        const applied = applyTrackResult(requestId, trackPath, result)
+        // Re-discover sources on explicit refresh only if this track is still active.
+        if (requestId === activeRequestId) {
+          set({ discoveredTrackPath: null, sourceReports: [], discoveredSources: [] })
+          void get().discoverSources(query)
+        }
+        return applied
       } catch (error) {
         if (requestId !== activeRequestId) return null
         set({
@@ -515,7 +531,26 @@ export const useLyricsStore = create<LyricsStore>((set, get) => {
             needRomanization,
             videoId: options.videoId
           })
-          rememberEnrichSignature(attemptKey)
+          // Only cache completed outcomes so partial or transient offline/rate-limit misses can retry.
+          if (response) {
+            const updates = Array.isArray(response.lines) ? response.lines : []
+            const updatesByIdx = new Map(updates.map((item) => [item.index, item]))
+            const detectedBase = typeof response.detectedLanguage === 'string' && response.detectedLanguage.trim().length > 0
+              ? baseLanguageCode(response.detectedLanguage)
+              : null
+            const targetMatchesDetected = detectedBase !== null && detectedBase === baseLanguageCode(targetLanguage)
+            const missingTranslation = needTranslation && !targetMatchesDetected && requestLines.some((item) => (
+              !item.hasTranslation && !updatesByIdx.get(item.index)?.translation?.trim()
+            ))
+            const missingRomanization = needRomanization && requestLines.some((item) => (
+              !item.hasRomanization
+              && containsNonLatin(item.text)
+              && !updatesByIdx.get(item.index)?.romanization?.trim()
+            ))
+            if ((updates.length > 0 || targetMatchesDetected) && !missingTranslation && !missingRomanization) {
+              rememberEnrichSignature(attemptKey)
+            }
+          }
           if (!response || !Array.isArray(response.lines) || response.lines.length === 0) return
 
           const updatesByIndex = new Map(response.lines.map((item) => [item.index, item]))
@@ -533,7 +568,7 @@ export const useLyricsStore = create<LyricsStore>((set, get) => {
             let updatedLine = line
             if (update.translation && update.translation.trim()) {
               const merged = mergeTranslations(line.translations, targetLanguage, update.translation)
-              if (merged !== line.translations && merged.length !== (line.translations?.length ?? 0)) {
+              if (merged !== line.translations) {
                 updatedLine = { ...updatedLine, translations: merged }
                 didChange = true
               }

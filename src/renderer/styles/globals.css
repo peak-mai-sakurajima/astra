@@ -13027,7 +13027,7 @@ button.ql-token-chip {
   flex: 1;
   display: flex;
   align-items: stretch;
-  padding: 12px 8px;
+  padding: 8px 8px 22px;
   gap: 0;
   overflow-x: auto;
   min-height: 0;
@@ -13049,9 +13049,9 @@ button.ql-token-chip {
   flex: 1;
   min-width: 56px;
   max-width: 96px;
-  gap: 3px;
+  gap: 2px;
   position: relative;
-  padding: 4px 6px 8px;
+  padding: 2px 6px 4px;
   border-radius: var(--radius-sm);
   transition: background var(--transition-fast);
 }
@@ -13067,7 +13067,7 @@ button.ql-token-chip {
   position: relative;
   cursor: pointer;
   touch-action: none;
-  min-height: 88px;
+  min-height: 68px;
 }
 
 .eq-slider-track.disabled {
@@ -32945,7 +32945,7 @@ html[data-theme-tone="light"] .home-greeting-card.home-dashboard-hero::before {
 
 .braccato-lyrics-mount {
   min-height: 100%;
-  padding-inline: 24px;
+  padding-inline: 44px;
 }
 
 .braccato-lyrics-mount > .blyrics-container {
@@ -33148,10 +33148,10 @@ html[data-theme-tone="light"] .home-greeting-card.home-dashboard-hero::before {
 
 @keyframes soronaSustain {
   0%, 100% {
-    filter: drop-shadow(0 0 0 rgba(125, 211, 252, 0));
+    text-shadow: 0 0 0 rgba(125, 211, 252, 0);
   }
   50% {
-    filter: drop-shadow(0 0 12px rgba(125, 211, 252, 0.42));
+    text-shadow: 0 0 12px rgba(125, 211, 252, 0.42);
   }
 }
 
@@ -33318,10 +33318,9 @@ html[data-theme-tone="light"] .home-greeting-card.home-dashboard-hero::before {
   inset: -8%;
   background-position: center;
   background-size: cover;
-  filter: blur(72px) saturate(1.15);
+  filter: blur(48px) saturate(1.15);
   opacity: 0.24;
-  transform: translate3d(0, 0, 0) scale(1.06);
-  will-change: opacity;
+  transform: translate3d(0, 0, 0) scale(1.08);
 }
 
 .sorona-fullscreen-scrim {
@@ -33616,6 +33615,10 @@ html[data-theme-tone="light"] .home-greeting-card.home-dashboard-hero::before {
 }
 
 /* Word highlight and part layout for both main and romanized lines */
+.braccato-lyrics[data-richsync="false"][data-stylized-animations="true"] .braccato-lyrics-mount .blyrics--line.blyrics--active .blyrics-line-main {
+  text-shadow: 0 0 20px color-mix(in srgb, var(--blyrics-glow-color, rgba(255, 255, 255, 0.45)) 60%, transparent);
+}
+
 .braccato-lyrics-mount .blyrics--romanized,
 .braccato-lyrics-mount .blyrics-line-main {
   position: relative;
@@ -34111,7 +34114,8 @@ html[data-theme-tone="light"] .home-greeting-card.home-dashboard-hero::before {
 
 .blyrics-dock__offset-value {
   display: inline-block;
-  min-width: 42px;
+  min-width: 48px;
+  padding-inline: 2px;
   text-align: center;
   font-size: 12px;
   font-weight: 600;
@@ -34149,8 +34153,8 @@ html[data-theme-tone="light"] .home-greeting-card.home-dashboard-hero::before {
     rgba(0, 0, 0, 0.42) 0 12px 32px -8px,
     inset rgba(255, 255, 255, 0.12) 0 1px 0 0;
   border: 1px solid rgba(255, 255, 255, 0.12);
-  backdrop-filter: blur(28px);
-  -webkit-backdrop-filter: blur(28px);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
   opacity: 0;
   visibility: hidden;
   transform: translateY(6px);

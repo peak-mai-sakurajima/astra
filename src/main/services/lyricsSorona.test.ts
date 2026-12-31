@@ -306,3 +306,34 @@ test('SoronaLyricsChain.lookupAll reports every Sorona source in registry order'
   assert.deepEqual(results.map((entry) => entry.source), ['binimum', 'unison'])
   assert.equal(results.filter((entry) => entry.status === 'hit').length, 2)
 })
+
+test('parseTtmlLyrics preserves inter-span spacing and parses iTunesMetadata translations and transliterations', () => {
+  const ttml = `<?xml version="1.0" encoding="UTF-8"?>
+<tt xmlns="http://www.w3.org/ns/ttml" xmlns:itunes="http://music.apple.com/lyric-ttml-internal" xml:lang="ja">
+  <head><metadata>
+    <iTunesMetadata xmlns="http://music.apple.com/lyric-ttml-internal">
+      <translations>
+        <translation type="subtitle" xml:lang="en">
+          <text for="L1">Sinking and melting</text>
+        </translation>
+      </translations>
+      <transliterations>
+        <transliteration xml:lang="ja-Latn">
+          <text for="L1"><span begin="00:01.000" end="00:01.400">shizu</span><span begin="00:01.400" end="00:01.800">mu</span> <span begin="00:01.800" end="00:02.200">you ni</span></text>
+        </transliteration>
+      </transliterations>
+    </iTunesMetadata>
+  </metadata></head>
+  <body><div>
+    <p begin="00:01.000" end="00:03.000" itunes:key="L1"><span begin="00:01.000" end="00:01.800">\u6c88\u3080</span> <span begin="00:01.800" end="00:02.600">\u3088\u3046\u306b</span></p>
+  </div></body>
+</tt>`
+
+  const lines = parseTtmlLyrics(ttml)
+  assert.equal(lines.length, 1)
+  assert.equal(lines[0].text, '\u6c88\u3080 \u3088\u3046\u306b')
+  assert.equal(lines[0].romanization, 'shizumu you ni')
+  assert.deepEqual(lines[0].translations, [{ lang: 'en', text: 'Sinking and melting' }])
+  assert.equal(lines[0].words?.length, 2)
+  assert.equal(lines[0].words?.[0].text, '\u6c88\u3080 ')
+})

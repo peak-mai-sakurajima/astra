@@ -10964,6 +10964,16 @@ async function fetchJellyfinRemoteStreamResponse(
   }
 }
 
+// Scope googlevideo.com CDN requests to media-only headers instead of forwarding
+// YouTube Music API auth cookies, SAPISIDHASH, or JSON Content-Type off-origin.
+function getYouTubeMediaHeaders(): Record<string, string> {
+  return {
+    Origin: 'https://www.youtube.com',
+    Referer: 'https://www.youtube.com/',
+    'User-Agent': YTM_CHROME_UA
+  }
+}
+
 async function openRemoteStreamResponse(
   filePath: string,
   signal: AbortSignal
@@ -10988,7 +10998,8 @@ async function openRemoteStreamResponse(
     if (isYouTubeAudio) {
       const res = await fetchNetworkAudioResponse(streamUrl, {
         signal,
-        headers: defaultYouTubeMusicService.getAuthHeaders()
+        rangeStart: 0,
+        headers: getYouTubeMediaHeaders()
       })
       return { response: res.response, sourceType: 'apple_music' }
     }
@@ -11035,7 +11046,8 @@ async function openRemoteStreamResponse(
       if (matchedYtUrl) {
         res = await fetchNetworkAudioResponse(matchedYtUrl, {
           signal,
-          headers: defaultYouTubeMusicService.getAuthHeaders()
+          rangeStart: 0,
+          headers: getYouTubeMediaHeaders()
         })
         return { response: res.response, sourceType: 'apple_music' }
       }
@@ -11061,7 +11073,8 @@ async function openRemoteStreamResponse(
     try {
       res = await fetchNetworkAudioResponse(streamUrl, {
         signal,
-        headers: defaultYouTubeMusicService.getAuthHeaders()
+        rangeStart: 0,
+        headers: getYouTubeMediaHeaders()
       })
     } catch (streamError: any) {
       const is403 = streamError?.message?.includes('403') || streamError?.message?.includes('Forbidden')
@@ -11072,7 +11085,8 @@ async function openRemoteStreamResponse(
         if (!streamUrl) throw streamError
         res = await fetchNetworkAudioResponse(streamUrl, {
           signal,
-          headers: defaultYouTubeMusicService.getAuthHeaders()
+          rangeStart: 0,
+          headers: getYouTubeMediaHeaders()
         })
       } else {
         throw streamError
@@ -11205,10 +11219,10 @@ async function startProgressiveStreamSession(
     let finalStreamUrl = streamUrl
 
     if (isYouTubeAudio) {
-      const authHeaders = defaultYouTubeMusicService.getAuthHeaders()
-      amHeaders = Object.entries(authHeaders)
+      const mediaHeaders = getYouTubeMediaHeaders()
+      amHeaders = Object.entries(mediaHeaders)
         .map(([k, v]) => `${k}: ${v}`)
-        .concat([`User-Agent: ${YTM_CHROME_UA}`, ''])
+        .concat([''])
         .join('\r\n') + '\r\n'
     } else {
       finalStreamUrl = await defaultAppleMusicStream.resolveHlsVariantUrl(streamUrl, targetVariant)
@@ -13380,6 +13394,16 @@ async function storeRendererTrackLoudness(filePath: string, payload: RendererTra
 }
 
 async function loadAudioMetadata(filePath: string): Promise<LoadedAudioMetadata | null> {
+  if (
+    filePath.startsWith('youtube_music://')
+    || filePath.startsWith('ytm-')
+    || filePath.startsWith('apple_music://')
+    || filePath.startsWith('am-')
+    || filePath.startsWith('network://')
+    || isHttpUrl(filePath)
+  ) {
+    return null
+  }
   if (isSubsonicPath(filePath) || isJellyfinPath(filePath)) {
     let tempDir: string | null = null
     const dbTrack = library.getTrackByPath(filePath)
@@ -13440,7 +13464,7 @@ async function loadAudioMetadata(filePath: string): Promise<LoadedAudioMetadata 
 
   const name = basename(filePath)
   const fallbackTitle = name.replace(/\.[^.]+$/, '')
-  const format = filePath.split('.').pop()?.toLowerCase() ?? 'unknown'
+  const format = filePath.includes('://') ? 'unknown' : (filePath.split('.').pop()?.toLowerCase() ?? 'unknown')
   const cachedDbTrack = library.getTrackByPath(filePath)
 
   // Extract metadata using music-metadata with ffprobe enrichment fallback.
@@ -13610,8 +13634,8 @@ async function loadAudioFile(
         throw new Error(`Failed to resolve Apple Music stream for ${filePath}`)
       }
       const isYt = streamUrl.includes('googlevideo.com') || streamUrl.includes('youtube') || streamUrl.includes('ytimg')
-      const headers = isYt ? defaultYouTubeMusicService.getAuthHeaders() : { 'User-Agent': APPLE_MUSIC_WEB_UA }
-      const res = await fetchNetworkAudioResponse(streamUrl, { headers })
+      const headers = isYt ? getYouTubeMediaHeaders() : { 'User-Agent': APPLE_MUSIC_WEB_UA }
+      const res = await fetchNetworkAudioResponse(streamUrl, { headers, ...(isYt ? { rangeStart: 0 } : {}) })
       const arrayBuf = await res.response.arrayBuffer()
       const cached = defaultAppleMusicStream.getCachedSongMetadata(songId)
       const name = cached?.title ?? songId
@@ -13631,20 +13655,23 @@ async function loadAudioFile(
 
     if (filePath.startsWith('youtube_music://') || filePath.startsWith('ytm-')) {
       const videoId = extractCleanVideoId(filePath)
-      if (videoId) {
-        const streamUrl = await defaultYouTubeMusicService.resolveYoutubeAudioUrl(videoId)
-        if (streamUrl) {
-          const res = await fetchNetworkAudioResponse(streamUrl, {
-            headers: defaultYouTubeMusicService.getAuthHeaders()
-          })
-          const arrayBuf = await res.response.arrayBuffer()
-          return {
-            path: filePath,
-            name: videoId,
-            data: toStandaloneArrayBuffer(Buffer.from(arrayBuf)),
-            metadata: undefined
-          }
-        }
+      if (!videoId) {
+        throw new Error(`Invalid YouTube video ID for ${filePath}`)
+      }
+      const streamUrl = await defaultYouTubeMusicService.resolveYoutubeAudioUrl(videoId)
+      if (!streamUrl) {
+        throw new Error(`Failed to resolve YouTube audio stream for ${filePath}`)
+      }
+      const res = await fetchNetworkAudioResponse(streamUrl, {
+        rangeStart: 0,
+        headers: getYouTubeMediaHeaders()
+      })
+      const arrayBuf = await res.response.arrayBuffer()
+      return {
+        path: filePath,
+        name: videoId,
+        data: toStandaloneArrayBuffer(Buffer.from(arrayBuf)),
+        metadata: undefined
       }
     }
 

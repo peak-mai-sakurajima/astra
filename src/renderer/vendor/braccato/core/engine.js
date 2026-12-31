@@ -943,17 +943,9 @@ function startLineSyncedHighlightAnimations(engine, part, config, wordTimeMs, gl
     }), { appliedTimingOffsetMs, offsetMs: 0 });
     opacityAnimation.currentTime = correctedAnimationTimeMs(wordTimeMs, appliedTimingOffsetMs, fadeInDuration);
     animations.push(opacityAnimation);
-    let glowAnimation;
-    if (config.enabled.highlightGlow && !part.glowSuppressed) {
-        glowAnimation = trackLyricAnimationTiming(engine, (part.imageLayers?.glow ?? highlight).animate(activeTextGlowKeyframes(config, part), {
-            duration: glowDurationMs,
-            easing: config.highlight.glowEasing,
-            fill: part.imageLayers ? "forwards" : config.highlight.glowRestingInvisible ? "none" : "forwards",
-        }), { appliedTimingOffsetMs, offsetMs: 0 });
-        glowAnimation.currentTime = correctedAnimationTimeMs(wordTimeMs, appliedTimingOffsetMs, glowDurationMs);
-        animations.push(glowAnimation);
-    }
-    return { animations, fade: opacityAnimation, glow: glowAnimation };
+    // Line-synced lines apply a single GPU-friendly line glow in CSS instead of allocating
+    // a separate offscreen drop-shadow filter layer per word span.
+    return { animations, fade: opacityAnimation, glow: undefined };
 }
 function startLineAnimation(engine, lineData, config, currentTime, appliedTimingOffsetMs) {
     resetPartAnimations(lineData);

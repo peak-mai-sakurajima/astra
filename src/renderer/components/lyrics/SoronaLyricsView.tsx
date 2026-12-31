@@ -1,5 +1,4 @@
 import {
-  type CSSProperties,
   type FC,
   type ReactNode,
   useEffect,
@@ -12,22 +11,16 @@ import { useLyricsStore } from '../../stores/lyricsStore'
 import { useLyricsDisplaySettingsStore } from '../../stores/lyricsDisplaySettingsStore'
 import { type DbTrack, useLibraryStore } from '../../stores/libraryStore'
 import { usePlaybackClock } from '../../hooks/usePlaybackClock'
-import AlbumArtwork from '../library/AlbumArtwork'
-import {
-  describeLyricsAvailability,
-  toLyricsSourceCandidate,
-  type LyricsFurigana,
-  type LyricsLine
-} from '../../../types/lyrics'
 import {
   buildLyricsQuery,
-  getLyricsRequestKey,
   getActiveLyricsResult,
-  resolveLyricsBodyState,
-  DEFAULT_LYRICS_BODY_COPY
+  getLyricsPayloadSourceLabel,
+  shouldSkipAutoLyricsLoad
 } from '../../utils/lyricsPresentation'
+import AlbumArtwork from '../library/AlbumArtwork'
+import type { LyricsFurigana, LyricsLine } from '../../../types/lyrics'
 import BraccatoLyrics from './BraccatoLyrics'
-import LyricsAnimationPicker from './LyricsAnimationPicker'
+import LyricsDock from './LyricsDock'
 
 interface SoronaLyricsViewProps {
   onClose?: () => void
@@ -178,168 +171,35 @@ export function renderTextWithFurigana(
   return parts.length > 0 ? parts : text
 }
 
-function DockExpand({
-  expanded,
-  width,
-  children,
-}: {
-  expanded: boolean
-  width: number
-  children: ReactNode
-}) {
-  return (
-    <span
-      style={{
-        display: 'flex',
-        alignItems: 'center',
-        overflow: 'hidden',
-        maxWidth: expanded ? width : 0,
-        opacity: expanded ? 1 : 0,
-        transition: 'max-width 0.24s ease, opacity 0.16s ease',
-        flex: '0 0 auto',
-      }}
-    >
-      {children}
-    </span>
-  )
-}
-
-function DockDivider({ visible = true }: { visible?: boolean }) {
-  return (
-    <span
-      aria-hidden
-      style={{
-        flex: '0 0 auto',
-        width: visible ? 1 : 0,
-        height: 24,
-        margin: visible ? '0 1px' : 0,
-        backgroundColor: 'rgba(255, 255, 255, 0.16)',
-        opacity: visible ? 1 : 0,
-        transition: 'width 0.22s ease, margin 0.22s ease, opacity 0.16s ease',
-      }}
-    />
-  )
-}
-
-const DOCK_GOLD_STYLE: CSSProperties = {
-  width: 34,
-  height: 34,
-  borderRadius: 11,
-  border: '1px solid rgba(255, 231, 174, 0.45)',
-  background: 'linear-gradient(180deg, #c9a24a 0%, #9c7826 55%, #7d5d18 100%)',
-  boxShadow:
-    'inset 0 1px 0 rgba(255, 248, 220, 0.55), inset 0 -1px 0 rgba(0, 0, 0, 0.28), 0 2px 6px rgba(0, 0, 0, 0.38)',
-  color: '#fffdf2',
-  display: 'flex',
-  alignItems: 'center',
-  justifyContent: 'center',
-  cursor: 'pointer',
-  padding: 0,
-  transition: 'filter 0.15s ease, transform 0.15s ease',
-}
-
-const DOCK_GLASS_STYLE: CSSProperties = {
-  width: 34,
-  height: 34,
-  borderRadius: 11,
-  border: '1px solid transparent',
-  backgroundColor: 'transparent',
-  color: 'rgba(255, 255, 255, 0.68)',
-  display: 'flex',
-  alignItems: 'center',
-  justifyContent: 'center',
-  cursor: 'pointer',
-  padding: 0,
-  transition: 'background-color 0.15s ease, color 0.15s ease',
-}
-
-const DOCK_GLASS_INACTIVE_STYLE: CSSProperties = {
-  ...DOCK_GLASS_STYLE,
-  border: '1px solid rgba(255, 255, 255, 0.13)',
-  backgroundColor: 'rgba(255, 255, 255, 0.04)',
-  color: 'rgba(255, 255, 255, 0.42)',
-}
-
-function DockChevron({ direction }: { direction: 'left' | 'right' }) {
-  return (
-    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-      {direction === 'left' ? <path d="M15 18l-6-6 6-6" /> : <path d="M9 6l6 6-6 6" />}
-    </svg>
-  )
-}
-
-function DockSourceIcon({ color }: { color: string }) {
-  return (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style={{ color }}>
-      <rect x="3" y="13" width="3.4" height="8" rx="1" />
-      <rect x="8.2" y="9" width="3.4" height="12" rx="1" />
-      <rect x="13.4" y="5" width="3.4" height="16" rx="1" />
-      <rect x="18.6" y="2" width="3.4" height="19" rx="1" opacity="0.55" />
-    </svg>
-  )
-}
-
-function DockClockIcon() {
-  return (
-    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round">
-      <circle cx="12" cy="12" r="8.4" />
-      <path d="M12 7.5V12l3 1.8" />
-    </svg>
-  )
-}
-
-function DockAnimationIcon() {
-  return (
-    <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-      <path d="M12 2l1.8 5.2L19 9l-5.2 1.8L12 16l-1.8-5.2L5 9l5.2-1.8zM19 14l.9 2.6L22.5 17.5l-2.6.9L19 21l-.9-2.6-2.6-.9 2.6-.9zM5 15l.7 2 2 .7-2 .7L5 20.4l-.7-2-2-.7 2-.7z" />
-    </svg>
-  )
-}
-
-function DockRefreshIcon() {
-  return (
-    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M21.5 2v6h-6M2.5 22v-6h6M2 11.5a10 10 0 0 1 18.8-4.3M22 12.5a10 10 0 0 1-18.8 4.2" />
-    </svg>
-  )
-}
-
-function DockDockIcon() {
-  return (
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-      <rect x="3" y="4" width="18" height="6" rx="2" />
-      <rect x="3" y="14" width="18" height="6" rx="2" />
-      <path d="M8 7h8M8 17h5" />
-    </svg>
-  )
-}
-
 function SoronaScrubberFill({ duration }: { duration: number }) {
   const currentTime = usePlaybackClock(1 / 30)
   const progressRatio = duration > 0 ? Math.max(0, Math.min(1, currentTime / duration)) : 0
+  const percent = progressRatio * 100
   return (
-    <div
-      style={{
-        height: '100%',
-        width: `${progressRatio * 100}%`,
-        backgroundColor: '#ef4444',
-        position: 'relative',
-      }}
-    >
+    <>
+      <div
+        style={{
+          height: '100%',
+          width: `${percent}%`,
+          backgroundColor: '#ef4444',
+        }}
+      />
       <div
         style={{
           position: 'absolute',
-          right: -6,
+          left: `clamp(6px, ${percent}%, calc(100% - 6px))`,
           top: -3,
           width: 12,
           height: 12,
           borderRadius: '50%',
+          transform: 'translateX(-50%)',
           backgroundColor: '#ef4444',
           boxShadow: '0 0 8px rgba(239, 68, 68, 0.8)',
           border: '2px solid #ffffff',
+          pointerEvents: 'none',
         }}
       />
-    </div>
+    </>
   )
 }
 
@@ -378,62 +238,49 @@ export const SoronaLyricsView: FC<SoronaLyricsViewProps> = ({ onClose, isFullscr
   const trackByPath = useLibraryStore((s) => s.trackByPath)
 
   const isFavorite = currentTrack ? favorites.has(currentTrack.path) : false
-  const refreshForTrack = useLyricsStore((s) => s.refreshForTrack)
-  const lyricsTrackPath = useLyricsStore((s) => s.currentTrackPath)
-  const lyricsResult = useLyricsStore((s) => s.currentResult)
-  const lyricsIsLoading = useLyricsStore((s) => s.isLoading)
-  const lyricsStoreError = useLyricsStore((s) => s.errorMessage)
+  const syncOffsetSec = useLyricsDisplaySettingsStore((state) => state.settings.syncOffsetSec)
+  const setSyncOffsetSec = useLyricsDisplaySettingsStore((state) => state.setSyncOffsetSec)
+  const lyricsTrackPath = useLyricsStore((state) => state.currentTrackPath)
+  const lyricsResult = useLyricsStore((state) => state.currentResult)
+  const loadLyricsForTrack = useLyricsStore((state) => state.loadForTrack)
 
-  const settings = useLyricsDisplaySettingsStore((s) => s.settings)
-  const toggleTranslations = useLyricsDisplaySettingsStore((s) => s.toggleTranslations)
-  const toggleRomanization = useLyricsDisplaySettingsStore((s) => s.toggleRomanization)
-  const togglePronunciationLead = useLyricsDisplaySettingsStore((s) => s.togglePronunciationLead)
+  const lyricsQuery = useMemo(() => buildLyricsQuery(currentTrack), [currentTrack])
+  const activeLyricsResult = useMemo(
+    () => getActiveLyricsResult(currentTrack?.path ?? null, lyricsTrackPath, lyricsResult),
+    [currentTrack?.path, lyricsResult, lyricsTrackPath]
+  )
 
-  const discoverSources = useLyricsStore((s) => s.discoverSources)
-  const discoveredSources = useLyricsStore((s) => s.discoveredSources)
-  const sourceReports = useLyricsStore((s) => s.sourceReports)
-  const discoveredTrackPath = useLyricsStore((s) => s.discoveredTrackPath)
-  const isDiscoveringSources = useLyricsStore((s) => s.isDiscoveringSources)
-  const applyDiscoveredSource = useLyricsStore((s) => s.applyDiscoveredSource)
+  useEffect(() => {
+    if (!lyricsQuery) return
+    if (shouldSkipAutoLyricsLoad(lyricsQuery, useLyricsStore.getState())) return
+    void loadLyricsForTrack(lyricsQuery)
+  }, [lyricsQuery, loadLyricsForTrack])
 
   const [activeTab, setActiveTab] = useState<TabType>('LYRICS')
   const [showVolumePopup, setShowVolumePopup] = useState(false)
-  const [isDockExpanded, setIsDockExpanded] = useState(false)
-  const [isDockPinned, setIsDockPinned] = useState(false)
-  const [isDockExplicitlyCollapsed, setIsDockExplicitlyCollapsed] = useState(false)
-  const [isSourcePanelOpen, setIsSourcePanelOpen] = useState(false)
-  const [isAnimationPanelOpen, setIsAnimationPanelOpen] = useState(false)
-  const syncOffsetSec = useLyricsDisplaySettingsStore((state) => state.settings.syncOffsetSec)
-  const setSyncOffsetSec = useLyricsDisplaySettingsStore((state) => state.setSyncOffsetSec)
-  const [isEditingOffset, setIsEditingOffset] = useState(false)
-  const [offsetDraft, setOffsetDraft] = useState('')
-  const [isRefreshing, setIsRefreshing] = useState(false)
   const [scrubberHoverRatio, setScrubberHoverRatio] = useState<number | null>(null)
   const progressBarRef = useRef<HTMLDivElement | null>(null)
+  const volumeControlRef = useRef<HTMLDivElement | null>(null)
 
-  const handleRefreshLyrics = async () => {
-    if (!currentTrack || isRefreshing) return
-    setIsRefreshing(true)
-    try {
-      const query = buildLyricsQuery(currentTrack)
-      await refreshForTrack(query)
-    } finally {
-      setIsRefreshing(false)
+  useEffect(() => {
+    if (!showVolumePopup) return
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null
+      if (target && volumeControlRef.current?.contains(target)) return
+      setShowVolumePopup(false)
     }
-  }
-
-  const handleOffsetNudge = (delta: number) => {
-    setSyncOffsetSec((prev) => prev + delta)
-  }
-
-  const commitOffsetDraft = () => {
-    setIsEditingOffset(false)
-    const parsed = Number.parseFloat(offsetDraft.trim().replace(/s$/i, ''))
-    if (Number.isFinite(parsed)) {
-      const rounded = Number(parsed.toFixed(2))
-      setSyncOffsetSec(Object.is(rounded, -0) ? 0 : rounded)
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setShowVolumePopup(false)
+      }
     }
-  }
+    document.addEventListener('pointerdown', handlePointerDown)
+    document.addEventListener('keydown', handleKeyDown)
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown)
+      document.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [showVolumePopup])
 
   // Upcoming queue items
   const upcomingEntries = useMemo(() => {
@@ -476,73 +323,12 @@ export const SoronaLyricsView: FC<SoronaLyricsViewProps> = ({ onClose, isFullscr
     setScrubberHoverRatio(ratio)
   }
 
-  // Compute lyrics body state to get real source label for dock
-  const activeLyricsResult = getActiveLyricsResult(currentTrack?.path ?? null, lyricsTrackPath, lyricsResult)
-  const bodyState = resolveLyricsBodyState({
-    currentTrack,
-    activeLyricsResult,
-    isLoading: lyricsIsLoading,
-    errorMessage: lyricsStoreError,
-    copy: DEFAULT_LYRICS_BODY_COPY
-  })
-  const dockSourceLabel = bodyState.kind === 'hit_synced' || bodyState.kind === 'hit_plain' || bodyState.kind === 'hit_empty'
-    ? bodyState.sourceLabel
-    : lyricsIsLoading ? 'Loading...' : 'No lyrics'
-
-  const dockVisible = !isDockExplicitlyCollapsed && (isDockExpanded || isDockPinned)
-  const availableSources = discoveredSources
-  const activeLyricsSource = lyricsResult?.status === 'hit'
-    ? lyricsResult.lyrics.sourceKey ?? lyricsResult.lyrics.source ?? null
-    : null
-  const activeSourceIndex = useMemo(() => {
-    if (availableSources.length === 0) return -1
-    const index = availableSources.findIndex((candidate) => candidate.source === activeLyricsSource)
-    if (index >= 0) return index
-    const providerIndex = availableSources.findIndex((candidate) => (
-      candidate.provider === activeLyricsSource || candidate.source.startsWith(activeLyricsSource ?? '')
-    ))
-    return providerIndex >= 0 ? providerIndex : 0
-  }, [availableSources, activeLyricsSource])
-  const sourceBadgeLabel = availableSources.length > 0
-    ? `${(activeSourceIndex >= 0 ? activeSourceIndex : 0) + 1}/${availableSources.length}`
-    : isDiscoveringSources ? '...' : '0/0'
-
-  const lyricsQuery = useMemo(() => (currentTrack ? buildLyricsQuery(currentTrack) : null), [currentTrack])
-  const lyricsQueryKey = useMemo(() => getLyricsRequestKey(lyricsQuery), [lyricsQuery])
-
-  useEffect(() => {
-    if (!lyricsQuery?.path) return
-    void discoverSources(lyricsQuery)
-  }, [lyricsQueryKey, discoverSources])
-
-  useEffect(() => {
-    if (!isSourcePanelOpen || !lyricsQuery) return
-    if (sourceReports.length === 0) {
-      void discoverSources(lyricsQuery)
-    }
-  }, [isSourcePanelOpen, lyricsQuery, lyricsQueryKey, sourceReports.length, discoverSources])
-
-  const handleToggleSourcePanel = () => {
-    const next = !isSourcePanelOpen
-    setIsSourcePanelOpen(next)
-    if (next) {
-      setIsAnimationPanelOpen(false)
-      setIsDockExplicitlyCollapsed(false)
-      setIsDockPinned(true)
-    }
-  }
-
-  const handleCycleSource = (delta: number) => {
-    if (availableSources.length === 0) return
-    const path = lyricsTrackPath ?? discoveredTrackPath
-    if (!path) return
-    const base = activeSourceIndex >= 0 ? activeSourceIndex : 0
-    const next = (base + delta + availableSources.length) % availableSources.length
-    const candidate = availableSources[next]
-    if (candidate) applyDiscoveredSource(path, candidate)
-  }
-
-  const releaseYear = currentTrack?.year ?? 2025
+  const releaseYear = currentTrack?.year && Number.isFinite(currentTrack.year) ? currentTrack.year : null
+  const trackMetaLine = [
+    currentTrack?.artist ?? 'Unknown Artist',
+    currentTrack?.album ?? 'Unknown Album',
+    ...(releaseYear ? [String(releaseYear)] : [])
+  ].join(' \u2022 ')
 
   return (
     <div
@@ -788,13 +574,72 @@ export const SoronaLyricsView: FC<SoronaLyricsViewProps> = ({ onClose, isFullscr
               )}
             </div>
           ) : activeTab === 'COMMENTS' ? (
-            <div style={{ padding: '8px 0', color: '#94a3b8' }}>
-              <div style={{ fontSize: '1.25rem', fontWeight: 700, color: '#fff', marginBottom: 16 }}>
-                Track Notes & Comments
+            <div style={{ padding: '8px 0', color: '#cbd5e1', display: 'flex', flexDirection: 'column', gap: 18 }}>
+              <div>
+                <div style={{ fontSize: '1.25rem', fontWeight: 700, color: '#fff', marginBottom: 6 }}>
+                  Track Details & Notes
+                </div>
+                <div style={{ fontSize: '0.9rem', color: '#94a3b8', lineHeight: 1.5 }}>
+                  {currentTrack
+                    ? 'No embedded comment tags are exposed for this track yet.'
+                    : 'Select a track to inspect audio details and lyrics source information.'}
+                </div>
               </div>
-              <div style={{ fontSize: '0.95rem', lineHeight: 1.6 }}>
-                Session notes and artist commentary for {currentTrack?.title ?? 'current track'}.
-              </div>
+              {currentTrack && (
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'minmax(120px, 160px) minmax(0, 1fr)',
+                    gap: '10px 18px',
+                    padding: '16px 18px',
+                    borderRadius: 12,
+                    backgroundColor: 'rgba(255, 255, 255, 0.04)',
+                    border: '1px solid rgba(255, 255, 255, 0.08)',
+                    fontSize: '0.88rem',
+                  }}
+                >
+                  <span style={{ color: '#94a3b8' }}>Title</span>
+                  <span style={{ color: '#f8fafc', fontWeight: 600 }}>{currentTrack.title}</span>
+                  <span style={{ color: '#94a3b8' }}>Artist</span>
+                  <span>{currentTrack.artist || 'Unknown Artist'}</span>
+                  <span style={{ color: '#94a3b8' }}>Album</span>
+                  <span>{currentTrack.album || 'Unknown Album'}</span>
+                  {releaseYear && (
+                    <>
+                      <span style={{ color: '#94a3b8' }}>Year</span>
+                      <span>{releaseYear}</span>
+                    </>
+                  )}
+                  {currentTrack.genre && (
+                    <>
+                      <span style={{ color: '#94a3b8' }}>Genre</span>
+                      <span>{currentTrack.genre}</span>
+                    </>
+                  )}
+                  <span style={{ color: '#94a3b8' }}>Format</span>
+                  <span>
+                    {[
+                      (() => {
+                        const raw = currentTrack.codec || currentTrack.format || ''
+                        if (!raw || raw.includes('://')) {
+                          return currentTrack.sourceType === 'youtube_music' ? 'Opus (Stream)' : 'Stream'
+                        }
+                        return raw.toUpperCase()
+                      })(),
+                      currentTrack.bitDepth ? `${currentTrack.bitDepth}-bit` : null,
+                      currentTrack.sampleRate ? `${(currentTrack.sampleRate / 1000).toFixed(currentTrack.sampleRate % 1000 === 0 ? 0 : 1)} kHz` : null,
+                      currentTrack.bitrate ? `${Math.round(currentTrack.bitrate)} kbps` : null,
+                      currentTrack.channels ? `${currentTrack.channels} ch` : null,
+                    ].filter(Boolean).join(' / ')}
+                  </span>
+                  <span style={{ color: '#94a3b8' }}>Lyrics source</span>
+                  <span>
+                    {activeLyricsResult?.status === 'hit'
+                      ? `${getLyricsPayloadSourceLabel(activeLyricsResult.lyrics)} (${activeLyricsResult.lyrics.syncedLines.length > 0 ? `${activeLyricsResult.lyrics.syncedLines.length} synced lines` : 'plain text'})`
+                      : 'None loaded'}
+                  </span>
+                </div>
+              )}
             </div>
           ) : activeTab === 'RELATED' ? (
             <div style={{ padding: '8px 0', display: 'flex', flexDirection: 'column', gap: 12 }}>
@@ -841,508 +686,13 @@ export const SoronaLyricsView: FC<SoronaLyricsViewProps> = ({ onClose, isFullscr
         </div>
       </div>
 
-      {/* Dock trigger + live source panel (bottom right, above transport bar) */}
-      {(isSourcePanelOpen || isAnimationPanelOpen) ? (
-        <div
-          onClick={() => {
-            setIsSourcePanelOpen(false)
-            setIsAnimationPanelOpen(false)
-          }}
-          style={{ position: 'fixed', inset: 0, zIndex: 49, background: 'transparent' }}
-        />
-      ) : null}
-      <div
-        onMouseEnter={() => {
-          if (!isDockExplicitlyCollapsed) setIsDockExpanded(true)
-        }}
-        onMouseLeave={() => setIsDockExpanded(false)}
-        style={{
-          position: 'absolute',
-          bottom: 92,
-          right: 36,
-          zIndex: 50,
-          display: 'flex',
-          alignItems: 'center',
-          gap: 8,
-        }}
-      >
-        {isAnimationPanelOpen ? (
-          <div
-            role="dialog"
-            aria-label="Lyrics animations"
-            style={{
-              position: 'absolute',
-              bottom: '100%',
-              right: 0,
-              marginBottom: 10,
-              width: 320,
-              maxHeight: 'min(70vh, 520px)',
-              overflowY: 'auto',
-              overscrollBehavior: 'contain',
-              padding: 8,
-              borderRadius: 14,
-              background: 'rgba(20, 20, 24, 0.94)',
-              backdropFilter: 'blur(18px) saturate(1.4)',
-              boxShadow: 'inset 0 0 0 1px rgba(255,255,255,0.08), 0 12px 32px rgba(0,0,0,0.45)',
-              color: '#fff',
-            }}
-          >
-            <LyricsAnimationPicker />
-          </div>
-        ) : null}
-        {isSourcePanelOpen ? (
-          <div
-            className="sorona-dock-source-panel"
-            style={{
-              position: 'absolute',
-              bottom: '100%',
-              right: 0,
-              marginBottom: 10,
-              width: 268,
-              maxHeight: 320,
-              display: 'flex',
-              flexDirection: 'column',
-              backgroundColor: 'rgba(24, 17, 12, 0.94)',
-              backgroundImage:
-                'linear-gradient(180deg, rgba(88, 66, 46, 0.55) 0%, rgba(34, 24, 17, 0.94) 100%)',
-              backdropFilter: 'blur(12px) saturate(1.2)',
-              WebkitBackdropFilter: 'blur(12px) saturate(1.2)',
-              border: '1px solid rgba(255, 240, 210, 0.16)',
-              borderRadius: 14,
-              boxShadow: '0 18px 44px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.14)',
-              overflow: 'hidden',
-            }}
-          >
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                padding: '9px 12px 7px',
-                borderBottom: '1px solid rgba(255, 240, 210, 0.1)',
-              }}
-            >
-              <span style={{ color: '#f6ead2', fontSize: '0.78rem', fontWeight: 700, letterSpacing: '0.04em', textTransform: 'uppercase' }}>
-                Available lyrics
-              </span>
-              <span style={{ color: 'rgba(255, 255, 255, 0.55)', fontSize: '0.72rem', fontWeight: 600 }}>
-                {isDiscoveringSources ? 'Checking' : `${availableSources.length}/${sourceReports.length} available`}
-              </span>
-            </div>
-            <div style={{ overflowY: 'auto', padding: 4 }}>
-              {isDiscoveringSources && sourceReports.length === 0 ? (
-                <div style={{ padding: '12px 10px', color: 'rgba(255, 255, 255, 0.62)', fontSize: '0.8rem' }}>
-                  Querying every lyrics source...
-                </div>
-              ) : sourceReports.length === 0 ? (
-                <div style={{ padding: '12px 10px', color: 'rgba(255, 255, 255, 0.62)', fontSize: '0.8rem' }}>
-                  No online sources were checked for this track.
-                </div>
-              ) : (
-                sourceReports.map((report) => {
-                  const candidate = toLyricsSourceCandidate(report)
-                  const isActive = report.source === activeLyricsSource
-                  const statusText = describeLyricsAvailability(report)
-                  return (
-                    <button
-                      key={report.source}
-                      disabled={!candidate}
-                      title={statusText}
-                      onClick={() => {
-                        const path = lyricsTrackPath ?? discoveredTrackPath
-                        if (path && candidate) applyDiscoveredSource(path, candidate)
-                      }}
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: 8,
-                        width: '100%',
-                        padding: '7px 9px',
-                        borderRadius: 9,
-                        border: 'none',
-                        cursor: candidate ? 'pointer' : 'default',
-                        opacity: candidate ? 1 : 0.45,
-                        textAlign: 'left',
-                        backgroundColor: isActive ? 'rgba(224, 191, 122, 0.16)' : 'transparent',
-                        color: isActive ? '#ffe6b0' : '#f4f1ea',
-                      }}
-                    >
-                      <span style={{ display: 'flex', flexDirection: 'column', gap: 1, minWidth: 0 }}>
-                        <span style={{ fontSize: '0.82rem', fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                          {report.label}
-                        </span>
-                        <span style={{ fontSize: '0.68rem', fontWeight: 600, letterSpacing: '0.03em', textTransform: 'uppercase', color: isActive ? 'rgba(255, 230, 176, 0.7)' : 'rgba(255, 255, 255, 0.48)' }}>
-                          {candidate ? report.syncType : statusText}
-                        </span>
-                      </span>
-                    </button>
-                  )
-                })
-              )}
-            </div>
-          </div>
-        ) : null}
-
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            overflow: 'hidden',
-            maxWidth: dockVisible ? 680 : 0,
-            opacity: dockVisible ? 1 : 0,
-            transform: dockVisible ? 'translateX(0)' : 'translateX(20px)',
-            transition: 'max-width 0.3s cubic-bezier(0.25, 1, 0.5, 1), opacity 0.18s ease, transform 0.3s cubic-bezier(0.25, 1, 0.5, 1)',
-            pointerEvents: dockVisible ? 'auto' : 'none',
-          }}
-        >
-          <div
-            className="sorona-dock-pill"
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: isDockExpanded ? 4 : 3,
-              backgroundColor: 'rgba(62, 45, 32, 0.52)',
-              backgroundImage:
-                'linear-gradient(180deg, rgba(126, 96, 68, 0.38) 0%, rgba(58, 42, 30, 0.55) 48%, rgba(34, 24, 17, 0.62) 100%)',
-              backdropFilter: 'blur(18px) saturate(1.45)',
-              WebkitBackdropFilter: 'blur(18px) saturate(1.45)',
-              border: '1px solid rgba(255, 240, 210, 0.14)',
-              borderRadius: 16,
-              padding: isDockExpanded ? '4px 7px' : '4px 6px',
-              boxShadow:
-                '0 14px 36px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.18), inset 0 -1px 0 rgba(0, 0, 0, 0.22)',
-              overflow: 'hidden',
-              transition: 'padding 0.22s ease, gap 0.22s ease',
-            }}
-          >
-        <DockExpand expanded={isDockExpanded} width={20}>
-          <button
-            className="sorona-dock-btn"
-            style={{ ...DOCK_GLASS_STYLE, width: 20, height: 30 }}
-            onClick={() => handleCycleSource(-1)}
-            title="Previous lyrics source"
-          >
-            <DockChevron direction="left" />
-          </button>
-        </DockExpand>
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '0 1px' }}>
-          <DockSourceIcon color="#e0bf7a" />
-          <DockExpand expanded={isDockExpanded} width={172}>
-            <button
-              type="button"
-              className="sorona-dock-source-label"
-              onClick={handleToggleSourcePanel}
-              title="Show available lyrics sources"
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 0,
-                padding: 0,
-                border: 'none',
-                background: 'transparent',
-                cursor: 'pointer',
-                color: '#ffffff',
-                fontSize: '0.86rem',
-                fontWeight: 700,
-                whiteSpace: 'nowrap',
-                letterSpacing: '-0.01em',
-              }}
-            >
-              {dockSourceLabel}
-            </button>
-            <span
-              style={{
-                marginLeft: 7,
-                padding: '1px 5px',
-                borderRadius: 5,
-                backgroundColor: 'rgba(0, 0, 0, 0.24)',
-                color: 'rgba(255, 255, 255, 0.72)',
-                fontSize: '0.72rem',
-                fontWeight: 600,
-                whiteSpace: 'nowrap',
-              }}
-            >
-              {sourceBadgeLabel}
-            </span>
-          </DockExpand>
-        </div>
-
-        <DockExpand expanded={isDockExpanded} width={20}>
-          <button
-            className="sorona-dock-btn"
-            style={{ ...DOCK_GLASS_STYLE, width: 20, height: 30 }}
-            onClick={() => handleCycleSource(1)}
-            title="Next lyrics source"
-          >
-            <DockChevron direction="right" />
-          </button>
-        </DockExpand>
-
-        <DockDivider />
-
-        <button
-          className="sorona-dock-btn"
-          onClick={toggleTranslations}
-          style={{
-            ...(settings.translationsEnabled ? DOCK_GOLD_STYLE : DOCK_GLASS_INACTIVE_STYLE),
-            fontSize: '0.82rem',
-            fontWeight: 700,
-            letterSpacing: '-0.02em',
-          }}
-          title={settings.translationsEnabled ? 'Hide translation' : 'Show translation'}
-        >
-          <span>{'\u6587'}A</span>
-        </button>
-
-        <DockDivider />
-
-        <button
-          className="sorona-dock-btn"
-          onClick={toggleRomanization}
-          style={{
-            ...(settings.romanizationEnabled ? DOCK_GOLD_STYLE : DOCK_GLASS_INACTIVE_STYLE),
-            fontSize: '0.7rem',
-            fontWeight: 700,
-          }}
-          title={settings.romanizationEnabled ? 'Hide pronunciation' : 'Show pronunciation'}
-        >
-          <span>A{'\u3042'}</span>
-        </button>
-
-        <button
-          className="sorona-dock-btn sorona-dock-lead-pronounce"
-          onClick={togglePronunciationLead}
-          style={{
-            ...(settings.pronunciationLeadEnabled ? DOCK_GOLD_STYLE : DOCK_GLASS_INACTIVE_STYLE),
-            fontSize: '0.68rem',
-            fontWeight: 800,
-            letterSpacing: '-0.04em',
-          }}
-          title={settings.pronunciationLeadEnabled ? 'Show native text first' : 'Lead with pronounce'}
-        >
-          <span>Aa</span>
-        </button>
-
-        <DockDivider />
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: 1 }} onDoubleClick={(e) => e.stopPropagation()}>
-          <button
-            className="sorona-dock-btn"
-            style={{
-              ...DOCK_GLASS_STYLE,
-              width: 26,
-              height: 30,
-              color: 'rgba(255, 255, 255, 0.62)',
-            }}
-            onDoubleClick={(e) => {
-              e.stopPropagation()
-              setSyncOffsetSec(0)
-            }}
-            onClick={(e) => {
-              e.stopPropagation()
-              setOffsetDraft(syncOffsetSec === 0 ? '0' : String(syncOffsetSec))
-              setIsEditingOffset((prev) => !prev)
-            }}
-            title="Lyrics timing offset (click to type custom offset, double-click to reset)"
-          >
-            <DockClockIcon />
-          </button>
-          <DockExpand expanded={isDockExpanded} width={16}>
-            <button
-              onClick={(e) => {
-                e.stopPropagation()
-                handleOffsetNudge(e.shiftKey || e.altKey ? -1.0 : -0.1)
-              }}
-              style={{
-                background: 'transparent',
-                border: 'none',
-                color: 'rgba(255, 255, 255, 0.62)',
-                cursor: 'pointer',
-                padding: 0,
-                fontSize: '0.95rem',
-                lineHeight: 1,
-              }}
-              title="Nudge -0.1s (Shift for -1.0s)"
-            >
-              {'\u2212'}
-            </button>
-          </DockExpand>
-          {isEditingOffset ? (
-            <input
-              type="number"
-              step="0.1"
-              autoFocus
-              aria-label="Lyrics sync offset in seconds"
-              value={offsetDraft}
-              onChange={(e) => setOffsetDraft(e.target.value)}
-              onBlur={commitOffsetDraft}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault()
-                  commitOffsetDraft()
-                } else if (e.key === 'Escape') {
-                  setIsEditingOffset(false)
-                }
-              }}
-              onClick={(e) => e.stopPropagation()}
-              style={{
-                width: 48,
-                padding: '1px 4px',
-                borderRadius: 5,
-                border: '1px solid rgba(255, 240, 210, 0.25)',
-                background: 'rgba(0, 0, 0, 0.35)',
-                color: '#f3ecdf',
-                fontSize: '0.78rem',
-                fontFamily: "'JetBrains Mono', monospace",
-                fontWeight: 700,
-                textAlign: 'center',
-                outline: 'none',
-              }}
-            />
-          ) : (
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation()
-                setOffsetDraft(syncOffsetSec === 0 ? '0' : String(syncOffsetSec))
-                setIsEditingOffset(true)
-              }}
-              title="Click to enter custom sync offset (unlimited seconds)"
-              style={{
-                minWidth: 36,
-                padding: '0 2px',
-                border: 'none',
-                background: 'transparent',
-                cursor: 'text',
-                textAlign: 'center',
-                color: '#f3ecdf',
-                fontSize: '0.82rem',
-                fontFamily: "'JetBrains Mono', monospace",
-                fontWeight: 700,
-                letterSpacing: '-0.02em',
-              }}
-            >
-              {syncOffsetSec > 0 ? `+${syncOffsetSec.toFixed(1)}s` : `${syncOffsetSec.toFixed(1)}s`}
-            </button>
-          )}
-          <DockExpand expanded={isDockExpanded} width={16}>
-            <button
-              onClick={(e) => {
-                e.stopPropagation()
-                handleOffsetNudge(e.shiftKey || e.altKey ? 1.0 : 0.1)
-              }}
-              style={{
-                background: 'transparent',
-                border: 'none',
-                color: 'rgba(255, 255, 255, 0.62)',
-                cursor: 'pointer',
-                padding: 0,
-                fontSize: '0.95rem',
-                lineHeight: 1,
-              }}
-              title="Nudge +0.1s (Shift for +1.0s)"
-            >
-              +
-            </button>
-          </DockExpand>
-        </div>
-
-        <DockDivider />
-
-        <button
-          className="sorona-dock-btn"
-          onClick={() => {
-            setIsAnimationPanelOpen((open) => {
-              const next = !open
-              if (next) {
-                setIsSourcePanelOpen(false)
-                setIsDockExplicitlyCollapsed(false)
-                setIsDockPinned(true)
-              }
-              return next
-            })
-          }}
-          aria-pressed={isAnimationPanelOpen}
-          aria-expanded={isAnimationPanelOpen}
-          style={{
-            ...(isAnimationPanelOpen ? DOCK_GOLD_STYLE : DOCK_GLASS_STYLE),
-            color: isAnimationPanelOpen ? '#e8c877' : 'rgba(255, 255, 255, 0.68)',
-          }}
-          title="Lyrics animations"
-          aria-label="Lyrics animations"
-        >
-          <DockAnimationIcon />
-        </button>
-
-        <DockDivider />
-
-        <button
-          className="sorona-dock-btn"
-          onClick={handleRefreshLyrics}
-          disabled={isRefreshing}
-          style={{
-            ...DOCK_GLASS_STYLE,
-            color: isRefreshing ? '#e8c877' : 'rgba(255, 255, 255, 0.68)',
-            animation: isRefreshing ? 'spin 1s linear infinite' : 'none',
-          }}
-          title="Reload lyrics from source"
-        >
-          <DockRefreshIcon />
-        </button>
-
-        <DockDivider />
-
-        <button
-          className="sorona-dock-btn"
-          onClick={(e) => {
-            e.stopPropagation()
-            setIsDockPinned(false)
-            setIsDockExpanded(false)
-            setIsSourcePanelOpen(false)
-            setIsAnimationPanelOpen(false)
-            setIsDockExplicitlyCollapsed(true)
-          }}
-          style={DOCK_GLASS_STYLE}
-          title="Collapse dock"
-          aria-label="Collapse lyrics dock"
-        >
-          <DockDockIcon />
-        </button>
-          </div>
-        </div>
-
-        <button
-          className="sorona-dock-btn sorona-dock-trigger"
-          onClick={(e) => {
-            e.stopPropagation()
-            if (dockVisible) {
-              setIsDockPinned(false)
-              setIsDockExpanded(false)
-              setIsSourcePanelOpen(false)
-              setIsAnimationPanelOpen(false)
-              setIsDockExplicitlyCollapsed(true)
-            } else {
-              setIsDockExplicitlyCollapsed(false)
-              setIsDockPinned(true)
-            }
-          }}
-          aria-pressed={dockVisible}
-          title={dockVisible ? 'Collapse dock' : 'Expand dock'}
-          style={{
-            ...(dockVisible ? DOCK_GOLD_STYLE : DOCK_GLASS_STYLE),
-            width: 40,
-            height: 40,
-            borderRadius: 13,
-            boxShadow: dockVisible
-              ? '0 10px 26px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.35)'
-              : '0 12px 30px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.18)',
-          }}
-        >
-          <DockDockIcon />
-        </button>
-      </div>
+      {/* Unified Sorona lyrics dock (bottom right, above transport bar) */}
+      <LyricsDock
+        syncOffsetSec={syncOffsetSec}
+        onSyncOffsetSecChange={setSyncOffsetSec}
+        bottom={92}
+        right={36}
+      />
 
       {/* Persistent Bottom Player Bar matching Screenshot 2026-11-08 023736.png */}
       <footer
@@ -1432,10 +782,9 @@ export const SoronaLyricsView: FC<SoronaLyricsViewProps> = ({ onClose, isFullscr
                 whiteSpace: 'nowrap',
                 marginTop: 2,
               }}
-              title={`${currentTrack?.artist ?? 'Unknown Artist'} - ${currentTrack?.album ?? 'Unknown Album'} - ${releaseYear}`}
+              title={trackMetaLine}
             >
-              {currentTrack?.artist ?? 'Unknown Artist'} &bull; {currentTrack?.album ?? 'Unknown Album'} &bull;{' '}
-              {releaseYear}
+              {trackMetaLine}
             </div>
           </div>
 
@@ -1583,7 +932,7 @@ export const SoronaLyricsView: FC<SoronaLyricsViewProps> = ({ onClose, isFullscr
             {/* Formatted Time Readout via memoized subcomponent */}
             <SoronaTimeReadout duration={duration} />
 
-            {/* Favorite / Like (Thumbs Up with count in screenshot) */}
+            {/* Favorite toggle */}
             <button
               className="sorona-transport-btn"
               onClick={() => currentTrack && void toggleFavorite(currentTrack.path)}
@@ -1598,38 +947,21 @@ export const SoronaLyricsView: FC<SoronaLyricsViewProps> = ({ onClose, isFullscr
                 gap: 6,
                 borderRadius: 16,
               }}
+              aria-label={isFavorite ? 'Remove from favorites' : 'Add to favorites'}
               title={isFavorite ? 'Remove from favorites' : 'Add to favorites'}
             >
               <svg width="18" height="18" viewBox="0 0 24 24" fill={isFavorite ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="2">
                 <path d="M14 9V5a3 3 0 0 0-3-3l-4 9v11h11.28a2 2 0 0 0 2-1.7l1.38-9a2 2 0 0 0-2-2.3zM7 22H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3" />
               </svg>
-              <span style={{ fontSize: '0.78rem', fontWeight: 600 }}>3.9k</span>
-            </button>
-
-            {/* Thumbs Down */}
-            <button
-              className="sorona-transport-btn"
-              style={{
-                background: 'transparent',
-                border: 'none',
-                color: 'rgba(255, 255, 255, 0.65)',
-                cursor: 'pointer',
-                padding: 4,
-                display: 'flex',
-                alignItems: 'center',
-              }}
-              title="Dislike"
-            >
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                <path d="M10 15v4a3 3 0 0 0 3 3l4-9V2H5.72a2 2 0 0 0-2 1.7l-1.38 9a2 2 0 0 0 2 2.3zm7-13h3a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-3" />
-              </svg>
             </button>
 
             {/* Volume Control with Popover Slider */}
-            <div style={{ position: 'relative' }}>
+            <div ref={volumeControlRef} style={{ position: 'relative' }}>
               <button
                 className="sorona-transport-btn"
                 onClick={() => setShowVolumePopup((prev) => !prev)}
+                aria-label="Volume"
+                aria-expanded={showVolumePopup}
                 style={{
                   background: 'transparent',
                   border: 'none',
@@ -1669,6 +1001,7 @@ export const SoronaLyricsView: FC<SoronaLyricsViewProps> = ({ onClose, isFullscr
                   <div style={{ fontSize: '0.75rem', color: '#94a3b8' }}>{Math.round(volume * 100)}%</div>
                   <input
                     type="range"
+                    aria-label="Volume level"
                     min="0"
                     max="1"
                     step="0.01"

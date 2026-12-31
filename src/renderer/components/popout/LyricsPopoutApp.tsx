@@ -86,12 +86,12 @@ export default function LyricsPopoutApp() {
   const trackDetail = useMemo(() => (
     [snapshot.currentTrack?.artist, snapshot.currentTrack?.album]
       .filter((value): value is string => Boolean(value && value.trim()))
-      .join(' â€¢ ')
+      .join(' \u2022 ')
   ), [snapshot.currentTrack?.album, snapshot.currentTrack?.artist])
   const trackLine = useMemo(() => (
     [trackTitle, trackDetail]
       .filter((value): value is string => Boolean(value))
-      .join(' â€¢ ')
+      .join(' \u2022 ')
   ), [trackDetail, trackTitle])
 
   const adoptPreferredExpanded = (nextSnapshot: LyricsPopoutSnapshot) => {

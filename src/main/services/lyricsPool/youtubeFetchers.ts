@@ -1,8 +1,9 @@
 import type { LyricsLine } from '../../../types/lyrics'
 import { callInnertube, describeInnertubeFailure, findNestedValue } from './innertube'
-import { requestText } from './http'
+import { isTransientStatus, requestText } from './http'
 import { buildPlainPayload, buildSyncedPayload } from './lrcText'
-import { defaultPoolFetch, extractPoolVideoId } from './types'
+import { defaultPoolFetch } from './types'
+import { resolvePoolVideoId } from './youtubeSearch'
 import type { LyricsPoolFetcher, PoolFetch } from './types'
 
 export interface YoutubeFetcherOptions {
@@ -79,8 +80,9 @@ export function createYoutubeCaptionsFetcher(options: YoutubeFetcherOptions = {}
   return {
     id: 'youtube-captions',
     async fetch(query, context) {
-      const videoId = extractPoolVideoId(query)
-      if (!videoId) return { kind: 'unsupported', message: 'Needs a YouTube video' }
+      const videoId = await resolvePoolVideoId(query, fetchImpl, context.signal)
+      if (context.signal.aborted) return { kind: 'timeout' }
+      if (!videoId) return { kind: 'unsupported', message: 'No matching YouTube video found' }
 
       const player = await callInnertube(fetchImpl, 'ANDROID', 'player', { videoId, contentCheckOk: true, racyCheckOk: true }, context.signal)
       if (player.kind === 'aborted') return { kind: 'timeout' }
@@ -96,6 +98,9 @@ export function createYoutubeCaptionsFetcher(options: YoutubeFetcherOptions = {}
       const captions = await requestText(fetchImpl, url.toString(), { signal: context.signal })
       if (captions.kind === 'aborted') return { kind: 'timeout' }
       if (captions.kind === 'network_error') return { kind: 'error', message: captions.message }
+      if (captions.kind === 'http_error' && isTransientStatus(captions.status)) {
+        return { kind: 'error', message: `YouTube Captions responded with ${captions.status}` }
+      }
       if (captions.kind !== 'ok') return { kind: 'miss' }
 
       const lines = parseJson3Captions(captions.body)
@@ -131,8 +136,9 @@ export function createYoutubeLyricsFetcher(options: YoutubeFetcherOptions = {}):
   return {
     id: 'youtube-lyrics',
     async fetch(query, context) {
-      const videoId = extractPoolVideoId(query)
-      if (!videoId) return { kind: 'unsupported', message: 'Needs a YouTube Music track' }
+      const videoId = await resolvePoolVideoId(query, fetchImpl, context.signal)
+      if (context.signal.aborted) return { kind: 'timeout' }
+      if (!videoId) return { kind: 'unsupported', message: 'No matching YouTube Music track found' }
 
       const next = await callInnertube(fetchImpl, 'WEB_REMIX', 'next', { videoId, isAudioOnly: true }, context.signal)
       if (next.kind === 'aborted') return { kind: 'timeout' }
