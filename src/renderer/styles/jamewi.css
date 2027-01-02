@@ -49,8 +49,8 @@ body[data-window-mode='jamewi'] {
   overflow: hidden;
   color: #f8fafc;
   background: rgba(16, 18, 24, var(--jamewi-opacity, 0.88));
-  backdrop-filter: blur(28px) saturate(160%);
-  -webkit-backdrop-filter: blur(28px) saturate(160%);
+  backdrop-filter: blur(18px) saturate(140%);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
   border: 1px solid rgba(255, 255, 255, 0.14);
   box-shadow:
     0 1.4px 3px rgba(0, 0, 0, 0.45),

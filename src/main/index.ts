@@ -3,6 +3,7 @@ import { app, BrowserWindow, ipcMain, shell, dialog, nativeImage, clipboard, scr
 import { join, basename, extname } from 'path'
 import { NotchController } from './services/notchController'
 import { JamewiController } from './services/jamewiController'
+import { SidraAppleMusicController } from './services/sidraController'
 import { installFixedWindowZoom } from './fixedWindowZoom'
 import { readFile, writeFile, rename, unlink, mkdtemp, rm, access, mkdir, stat } from 'fs/promises'
 import { existsSync, readFileSync } from 'fs'
@@ -367,6 +368,12 @@ const isDev = process.env.NODE_ENV === 'development'
 if (process.platform === 'linux') {
   app.commandLine.appendSwitch('enable-features', 'GlobalShortcutsPortal')
 }
+if (process.platform === 'win32') {
+  // Prefer the discrete high-performance GPU on hybrid-graphics laptops (e.g. Intel + NVIDIA Optimus).
+  if (!app.commandLine.hasSwitch('force_low_power_gpu') && !app.commandLine.hasSwitch('force_high_performance_gpu')) {
+    app.commandLine.appendSwitch('force_high_performance_gpu')
+  }
+}
 
 const globalInputShortcutService = new GlobalInputShortcutService(globalShortcut)
 const GLOBAL_ACTIONS_THAT_FOCUS_MAIN_WINDOW = new Set<InputActionId>([
@@ -392,6 +399,7 @@ let hrtfProfileService: HrtfProfileService | null = null
 let miniWindow: BrowserWindow | null = null
 let notchController: NotchController | null = null
 let jamewiController: JamewiController | null = null
+let sidraController: SidraAppleMusicController | null = null
 let lyricsPopoutWindow: BrowserWindow | null = null
 let appTray: Tray | null = null
 const scopePopoutWindows: Record<ScopeKind, BrowserWindow | null> = {
@@ -3469,7 +3477,7 @@ async function createScopePopoutWindow(scope: ScopeKind): Promise<void> {
       sandbox: false,
       contextIsolation: true,
       nodeIntegration: false,
-      backgroundThrottling: false
+      backgroundThrottling: true
     }
   })
   scopePopoutWindows[scope] = scopeWindow
@@ -4770,7 +4778,7 @@ async function createMiniPlayerWindow(): Promise<void> {
       sandbox: false,
       contextIsolation: true,
       nodeIntegration: false,
-      backgroundThrottling: false
+      backgroundThrottling: true
     }
   })
   logMemoryDiagnosticsMainEvent('window_opened', {
@@ -4862,7 +4870,7 @@ async function createLyricsPopoutWindow(): Promise<void> {
       sandbox: false,
       contextIsolation: true,
       nodeIntegration: false,
-      backgroundThrottling: false
+      backgroundThrottling: true
     }
   })
   logMemoryDiagnosticsMainEvent('window_opened', {
@@ -5658,6 +5666,11 @@ app.whenReady().then(async () => {
     rendererUrl: isDev ? process.env['ELECTRON_RENDERER_URL'] : undefined,
   })
   await jamewiController.initialize()
+  sidraController = new SidraAppleMusicController({
+    getMainWindow: () => mainWindow,
+    preload: join(__dirname, '../preload/sidraPreload.js')
+  })
+  await sidraController.initialize()
   await loadYtmFeedCache()
   localApiConfig = await loadLocalApiConfigFromMeta()
   phoneRemoteConfig = await loadPhoneRemoteConfigFromMeta(localApiConfig.controlsEnabled)
@@ -5773,6 +5786,7 @@ app.on('before-quit', () => {
   isAppQuitting = true
   notchController?.dispose()
   jamewiController?.dispose()
+  sidraController?.dispose()
   destroyAppTray()
   globalInputShortcutService.clear()
   if (mainWindowPersistTimer !== null) {
@@ -7858,7 +7872,7 @@ ipcMain.handle('audio:cancelProgressiveStream', async (_event, sessionId: number
   await cancelProgressiveStreamSession(sessionId)
 })
 
-ipcMain.handle('cloud-sync:apple-music-auth', async (_event, params: { scriptText?: string; cookieHeader?: string; token?: string; disconnect?: boolean }) => {
+ipcMain.handle('cloud-sync:apple-music-auth', async (_event, params: { scriptText?: string; cookieHeader?: string; token?: string; developerToken?: string; disconnect?: boolean }) => {
   try {
     if (params?.disconnect) {
       defaultAppleMusicSession.mediaUserToken = null
@@ -7873,22 +7887,48 @@ ipcMain.handle('cloud-sync:apple-music-auth', async (_event, params: { scriptTex
         mediaUserToken: null
       }
     }
-    if (params?.token) {
-      defaultAppleMusicSession.mediaUserToken = params.token
+
+    const prevMut = defaultAppleMusicSession.mediaUserToken
+    const prevDev = defaultAppleMusicSession.developerToken
+
+    try {
+      if (params?.developerToken !== undefined && params.developerToken.trim() !== '') {
+        const trimmedDev = params.developerToken.trim()
+        if (!defaultAppleMusicSession.hasUsableDeveloperToken(trimmedDev)) {
+          throw new Error('Developer token must be a valid unexpired JWT starting with "eyJ".')
+        }
+        defaultAppleMusicSession.developerToken = trimmedDev
+      }
+      if (params?.token !== undefined) {
+        const trimmedMut = params.token.trim()
+        if (!trimmedMut) {
+          throw new Error('Apple Music media-user-token cannot be empty.')
+        }
+        defaultAppleMusicSession.mediaUserToken = trimmedMut
+      }
+      if (params?.scriptText) {
+        defaultAppleMusicSession.scrapeTokenFromScript(params.scriptText)
+      }
+      if (params?.cookieHeader) {
+        defaultAppleMusicSession.extractMutFromCookie(params.cookieHeader)
+      }
+    } catch (validationErr) {
+      defaultAppleMusicSession.mediaUserToken = prevMut
+      defaultAppleMusicSession.developerToken = prevDev
+      throw validationErr
     }
-    if (params?.scriptText) {
-      defaultAppleMusicSession.scrapeTokenFromScript(params.scriptText)
-    }
-    if (params?.cookieHeader) {
-      defaultAppleMusicSession.extractMutFromCookie(params.cookieHeader)
-    }
-    if (!defaultAppleMusicSession.developerToken) {
+
+    if (!defaultAppleMusicSession.hasUsableDeveloperToken()) {
       await defaultAppleMusicSession.fetchDeveloperToken()
     }
+    const authenticated = defaultAppleMusicSession.isAuthenticated()
     return {
-      authenticated: defaultAppleMusicSession.isAuthenticated(),
+      authenticated,
       developerToken: defaultAppleMusicSession.developerToken,
-      mediaUserToken: defaultAppleMusicSession.mediaUserToken
+      mediaUserToken: defaultAppleMusicSession.mediaUserToken,
+      ...(authenticated || defaultAppleMusicSession.developerToken
+        ? {}
+        : { error: 'Saved media-user-token, but could not fetch an Apple Music developer token. Supply a developer token JWT or check network access.' })
     }
   } catch (error: any) {
     return {
@@ -7978,6 +8018,10 @@ ipcMain.handle('cloud-sync:youtube-music-auth', async (_event, params: { sapisid
     if (params?.disconnect) {
       defaultYouTubeMusicService.disconnect()
       await clearYtmFeedCacheFile()
+      try {
+        const authSession = session.fromPartition('persist:youtube_music_auth')
+        await authSession.clearStorageData()
+      } catch {}
       return {
         authenticated: false,
         sapisid: null,
@@ -8011,11 +8055,20 @@ ipcMain.handle('cloud-sync:youtube-music-status', async () => {
 ipcMain.handle('cloud-sync:youtube-music-disconnect', async () => {
   defaultYouTubeMusicService.disconnect()
   await clearYtmFeedCacheFile()
+  try {
+    const authSession = session.fromPartition('persist:youtube_music_auth')
+    await authSession.clearStorageData()
+  } catch {}
   return {
     authenticated: false,
     sapisid: null,
     oauthToken: null
   }
+})
+
+ipcMain.handle('cloud-sync:youtube-music-login-window', async (event) => {
+  const win = BrowserWindow.fromWebContents(event.sender)
+  return defaultYouTubeMusicService.openInteractiveLoginWindow(win)
 })
 
 ipcMain.handle('cloud-sync:get-ytm-feed', async (_event, params?: YouTubeMusicFeedRequest): Promise<YouTubeMusicFeedResponse> => {

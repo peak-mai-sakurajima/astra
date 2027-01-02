@@ -685,7 +685,7 @@ export const BraccatoLyrics = memo(function BraccatoLyrics({
         delayMs,
         syncOffsetSecRef.current
       )
-      const moved = Math.abs(lyricTime - lastLyricTimeRef.current) >= 0.005
+      const moved = Math.abs(lyricTime - lastLyricTimeRef.current) >= 0.008
       const stateChanged = isPlaying !== lastIsPlayingRef.current
       lastIsPlayingRef.current = isPlaying
 

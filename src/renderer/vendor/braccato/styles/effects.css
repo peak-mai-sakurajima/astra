@@ -34,6 +34,24 @@
   text-shadow: none;
 }
 
+/* Compositor-only glow layer: blur is rasterized once on ::before and faded with opacity. */
+.braccato-lyrics .blyrics--word[data-glow-active="true"] {
+  isolation: isolate;
+}
+
+.braccato-lyrics .blyrics--word[data-glow-active="true"]::before {
+  content: attr(data-glow-text);
+  position: absolute;
+  inset: 0;
+  color: transparent;
+  text-shadow: var(--blyrics-word-glow-shadow, none);
+  pointer-events: none;
+  user-select: none;
+  z-index: -1;
+  opacity: 0;
+  will-change: opacity;
+}
+
 .braccato-lyrics .blyrics--word[data-sustained-neighbor="true"],
 .braccato-lyrics .blyrics-word-highlight[data-sustained-neighbor="true"] {
   display: inline-block !important;

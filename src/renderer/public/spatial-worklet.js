@@ -24,6 +24,7 @@
 
 const SPATIAL_MAX_SPEAKERS = 12
 const RENDER_QUANTUM = 128
+const SPATIAL_SILENCE_EPS = 1e-7
 
 class SpatialRendererProcessor extends AudioWorkletProcessor {
   constructor() {
@@ -35,6 +36,11 @@ class SpatialRendererProcessor extends AudioWorkletProcessor {
     this.outputPtrs = []
     this.speakers = []
     this.maxSpeakers = 0
+    this.taps = 0
+    this.silenceTailFrames = 1024
+    this.silentFrames = 0
+    this.outputSilentFrames = 0
+    this.bypassed = false
     this.port.onmessage = (event) => {
       const data = event.data ?? {}
       if (data.type === 'init') {
@@ -57,6 +63,9 @@ class SpatialRendererProcessor extends AudioWorkletProcessor {
         return
       }
       if (data.type === 'reset') {
+        this.silentFrames = 0
+        this.outputSilentFrames = 0
+        this.bypassed = false
         if (this.state === 'ready') {
           try {
             this.wasm.spatial_reset()
@@ -115,6 +124,12 @@ class SpatialRendererProcessor extends AudioWorkletProcessor {
         this.inputPtrs.push(ptr / 4)
       }
       this.maxSpeakers = this.inputPtrs.length
+      this.taps = Number(taps) || 0
+      // Keep convolution active past HRTF tail, LFE pre-delay, and look-ahead limiter block.
+      this.silenceTailFrames = Math.max(this.taps + RENDER_QUANTUM * 2, 1024)
+      this.silentFrames = 0
+      this.outputSilentFrames = 0
+      this.bypassed = false
       this.outputPtrs.push(exports.spatial_output_ptr(0) / 4)
       this.outputPtrs.push(exports.spatial_output_ptr(1) / 4)
       this.state = 'ready'
@@ -189,6 +204,20 @@ class SpatialRendererProcessor extends AudioWorkletProcessor {
     }
   }
 
+  isInputSilent(input, speakerCount, frames) {
+    for (let ch = 0; ch < speakerCount; ch++) {
+      const channel = input[ch]
+      if (!channel) continue
+      const len = Math.min(channel.length, frames)
+      for (let n = 0; n < len; n++) {
+        if (!(Math.abs(channel[n]) <= SPATIAL_SILENCE_EPS)) {
+          return false
+        }
+      }
+    }
+    return true
+  }
+
   process(inputs, outputs) {
     const input = inputs[0] ?? []
     const output = outputs[0]
@@ -202,11 +231,25 @@ class SpatialRendererProcessor extends AudioWorkletProcessor {
       return true
     }
 
+    const speakerCount = Math.min(
+      Math.max(this.speakers.length, input.length),
+      this.maxSpeakers
+    )
+    const inputSilent = this.isInputSilent(input, speakerCount, frames)
+    if (inputSilent) {
+      this.silentFrames += frames
+      if (this.bypassed) {
+        outL.fill(0)
+        outR.fill(0)
+        return true
+      }
+    } else {
+      this.silentFrames = 0
+      this.outputSilentFrames = 0
+      this.bypassed = false
+    }
+
     try {
-      const speakerCount = Math.min(
-        Math.max(this.speakers.length, input.length),
-        this.maxSpeakers
-      )
       const heap = this.heapF32
       for (let ch = 0; ch < speakerCount; ch++) {
         const base = this.inputPtrs[ch]
@@ -218,8 +261,29 @@ class SpatialRendererProcessor extends AudioWorkletProcessor {
         }
       }
       this.wasm.spatial_process(speakerCount, frames)
-      outL.set(heap.subarray(this.outputPtrs[0], this.outputPtrs[0] + frames))
-      outR.set(heap.subarray(this.outputPtrs[1], this.outputPtrs[1] + frames))
+      const renderedL = heap.subarray(this.outputPtrs[0], this.outputPtrs[0] + frames)
+      const renderedR = heap.subarray(this.outputPtrs[1], this.outputPtrs[1] + frames)
+      outL.set(renderedL)
+      outR.set(renderedR)
+
+      if (inputSilent) {
+        let outputSilent = true
+        for (let n = 0; n < frames; n++) {
+          if (!(Math.abs(renderedL[n]) <= SPATIAL_SILENCE_EPS && Math.abs(renderedR[n]) <= SPATIAL_SILENCE_EPS)) {
+            outputSilent = false
+            break
+          }
+        }
+        if (outputSilent) {
+          this.outputSilentFrames += frames
+          if (this.silentFrames >= this.silenceTailFrames && this.outputSilentFrames >= RENDER_QUANTUM * 2) {
+            this.wasm.spatial_reset()
+            this.bypassed = true
+          }
+        } else {
+          this.outputSilentFrames = 0
+        }
+      }
     } catch (err) {
       this.state = 'error'
       this.port.postMessage({ type: 'error', message: String(err && err.message ? err.message : err) })

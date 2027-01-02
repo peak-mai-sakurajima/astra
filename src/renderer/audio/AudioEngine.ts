@@ -717,6 +717,9 @@ export class AudioEngine {
   private testToneStartContextTime: number | null = null
   private testToneStartSourceFrame = 0
   private testTonePublishGeneration = 0
+  private contextSuspendInFlight: Promise<void> | null = null
+  private contextSuspendGeneration = 0
+  private calibrationActive = false
   // Phase 0 diagnostics: rolling window of (currentTime - getOutputTimestamp().contextTime) in ms,
   // median-filtered to a stable un-quantized output-latency estimate.
   private parallaxTimestampLatencySamples: number[] = []
@@ -1079,12 +1082,90 @@ export class AudioEngine {
     return this.playbackOutputMode === 'standard' && this.disableStandardAnalysisGraphDev
   }
 
+  private isIdleForSuspend(): boolean {
+    return Boolean(
+      this.context
+      && this._playbackState !== 'playing'
+      && this._playbackState !== 'loading'
+      && this.pauseFadeTimer === null
+      && this.testToneSourceNode === null
+      && this.activeSpeakerTestSource === null
+      && !this.calibrationActive
+      && this.parallaxSinkState === null
+    )
+  }
+
+  private canSuspendContext(): boolean {
+    return Boolean(
+      this.isIdleForSuspend()
+      && this.context
+      && this.context.state === 'running'
+      && typeof this.context.suspend === 'function'
+    )
+  }
+
+  private suspendContextIfIdle(): void {
+    if (!this.canSuspendContext() || !this.context || this.contextSuspendInFlight !== null) return
+    const ctx = this.context
+    const generation = ++this.contextSuspendGeneration
+    let suspendPromise: Promise<void>
+    try {
+      suspendPromise = Promise.resolve(ctx.suspend())
+    } catch {
+      return
+    }
+    this.contextSuspendInFlight = suspendPromise
+    void suspendPromise
+      .catch(() => {
+        // Ignore suspend failures on torn-down or mocked contexts.
+      })
+      .finally(() => {
+        if (this.contextSuspendInFlight === suspendPromise) {
+          this.contextSuspendInFlight = null
+        }
+        // If playback/tone/calibration started while suspend() was in flight, undo the suspend.
+        if (
+          this.context === ctx
+          && typeof ctx.resume === 'function'
+          && (generation !== this.contextSuspendGeneration || !this.isIdleForSuspend())
+          && ctx.state === 'suspended'
+        ) {
+          void ctx.resume().catch(() => {
+            // Explicit async play() paths surface resume errors.
+          })
+        }
+      })
+  }
+
+  private resumeContextIfSuspended(): void {
+    if (!this.context || typeof this.context.resume !== 'function') return
+    this.contextSuspendGeneration += 1
+    // When suspend() is in flight, bumping contextSuspendGeneration lets its finally() resume cleanly.
+    if (this.contextSuspendInFlight !== null || this.context.state !== 'suspended') return
+    void this.context.resume().catch(() => {
+      // Ignore resume failures here; explicit async play() paths await and surface errors.
+    })
+  }
+
+  private async ensureContextRunning(): Promise<void> {
+    if (!this.context || typeof this.context.resume !== 'function') return
+    this.contextSuspendGeneration += 1
+    if (this.context.state !== 'suspended' && this.contextSuspendInFlight === null) return
+    if (this.contextSuspendInFlight !== null) {
+      await this.contextSuspendInFlight.catch(() => undefined)
+      if (!this.context || typeof this.context.resume !== 'function') return
+      if (this.context.state !== 'suspended') return
+    }
+    await this.context.resume()
+  }
+
   private syncStandardVisualizerStreaming(): void {
     if (!this.workletNode) return
     this.workletNode.port.postMessage({
       type: 'set-visualizer-streaming-enabled',
       enabled: (
         this.playbackOutputMode === 'standard'
+        && this._playbackState === 'playing'
         && !this.shouldBypassStandardAnalysisGraph()
         && this.hasAnyVisualizerDemand()
       )
@@ -3058,10 +3139,12 @@ export class AudioEngine {
         this.remoteStreamState.playRequested = false
         this._playbackState = 'stopped'
         this.emit('stateChange', this._playbackState)
+        this.syncStandardVisualizerStreaming()
         this.emit('timeUpdate', 0)
         this.notifyTrackChange()
         this.stopTimeUpdate()
         void this.clearRemoteStreamState(false)
+        this.suspendContextIfIdle()
         this.emit('ended')
       }
     }
@@ -3291,12 +3374,14 @@ export class AudioEngine {
 
     remoteState.started = true
     remoteState.paused = false
+    this.resumeContextIfSuspended()
     this.remoteStreamNode.port.postMessage({
       type: 'set-playing',
       playing: true
     })
     this._playbackState = 'playing'
     this.emit('stateChange', this._playbackState)
+    this.syncStandardVisualizerStreaming()
     this.startTimeUpdate()
     this.resetRemotePlayPromise()
   }
@@ -3596,8 +3681,8 @@ export class AudioEngine {
     if (!this.context || !this.workletLoaded) {
       throw new Error('Audio worklet could not be initialized for Parallax sink playback.')
     }
-    if (this.context.state === 'suspended') {
-      await this.context.resume()
+    if (this.context.state === 'suspended' || this.contextSuspendInFlight !== null) {
+      await this.ensureContextRunning()
       this.assertCurrentLoadOperation(loadOperation)
     }
 
@@ -3644,6 +3729,7 @@ export class AudioEngine {
     this._playbackState = 'paused'
     this.emit('durationChange', stream.durationSeconds)
     this.emit('stateChange', this._playbackState)
+    this.syncStandardVisualizerStreaming()
     this.notifyTrackChange()
   }
 
@@ -3677,8 +3763,8 @@ export class AudioEngine {
   ): void {
     if (!this.parallaxSinkState || !this.parallaxSinkNode || !this.context) return
     if (timeline.streamId !== this.parallaxSinkState.streamId) return
-    if (timeline.playbackState === 'playing' && this.context.state === 'suspended') {
-      void this.context.resume().catch((error) => {
+    if (timeline.playbackState === 'playing' && (this.context.state === 'suspended' || this.contextSuspendInFlight !== null)) {
+      void this.ensureContextRunning().catch((error) => {
         this.emit('error', error instanceof Error ? error : new Error('Failed to resume Parallax sink AudioContext'))
       })
     }
@@ -3705,6 +3791,7 @@ export class AudioEngine {
 
     this._playbackState = timeline.playbackState === 'playing' ? 'playing' : 'paused'
     this.emit('stateChange', this._playbackState)
+    this.syncStandardVisualizerStreaming()
     if (this._playbackState === 'playing') {
       this.startTimeUpdate()
     } else {
@@ -3774,8 +3861,8 @@ export class AudioEngine {
   // set-timeline clamps `startAtSample ≥ currentFrame` if we ended up scheduling into the past.
   resyncParallaxSinkToHostFrame(targetFrame: number, leadSeconds: number): void {
     if (!this.parallaxSinkNode || !this.parallaxSinkState || !this.context) return
-    if (this.context.state === 'suspended') {
-      void this.context.resume().catch((error) => {
+    if (this.context.state === 'suspended' || this.contextSuspendInFlight !== null) {
+      void this.ensureContextRunning().catch((error) => {
         this.emit('error', error instanceof Error ? error : new Error('Failed to resume Parallax sink AudioContext'))
       })
     }
@@ -3808,6 +3895,8 @@ export class AudioEngine {
     this.pauseTime = 0
     this._playbackState = 'stopped'
     this.emit('stateChange', this._playbackState)
+    this.syncStandardVisualizerStreaming()
+    this.suspendContextIfIdle()
     this.emit('timeUpdate', 0)
     this.notifyTrackChange()
   }
@@ -4000,8 +4089,8 @@ export class AudioEngine {
     await this.initContext()
     this.assertCurrentLoadOperation(playLoadGeneration)
     if (!this.audioBuffer || !this.context) return
-    if (this.context.state === 'suspended') {
-      await this.context.resume()
+    if (this.context.state === 'suspended' || this.contextSuspendInFlight !== null) {
+      await this.ensureContextRunning()
       this.assertCurrentLoadOperation(playLoadGeneration)
     }
 
@@ -4050,6 +4139,7 @@ export class AudioEngine {
     this.sourceNode.start(startAtContextTime, offset)
     this._playbackState = 'playing'
     this.emit('stateChange', this._playbackState)
+    this.syncStandardVisualizerStreaming()
     this.startTimeUpdate()
   }
 
@@ -4216,10 +4306,8 @@ export class AudioEngine {
   async playTestToneOnParallaxTimeline(timeline: ParallaxTimelineState): Promise<void> {
     await this.initContext()
     if (!this.testToneBuffer || !this.context) return
-    if (this.context.state === 'suspended') {
-      await this.context.resume()
-    }
-    this.stopTestToneSource()
+    await this.ensureContextRunning()
+    this.stopTestToneSource(false)
     const startDelaySeconds = (timeline.startHostTimeMs - (performance.timeOrigin + performance.now())) / 1000
     const hostLatencySec = this.getParallaxEndpointLatencySeconds()
     const mappedStartContextTime = this.context.currentTime + startDelaySeconds - hostLatencySec
@@ -4282,7 +4370,7 @@ export class AudioEngine {
     }
   }
 
-  private stopTestToneSource(): void {
+  private stopTestToneSource(suspendIfIdle = true): void {
     if (this.testToneSourceNode) {
       try {
         this.testToneSourceNode.onended = null
@@ -4307,6 +4395,9 @@ export class AudioEngine {
         // already disconnected
       }
       this.testToneNormalizationBypassNode = null
+    }
+    if (suspendIfIdle) {
+      this.suspendContextIfIdle()
     }
   }
 
@@ -4443,6 +4534,7 @@ export class AudioEngine {
     this.restoreProgramDuckGain()
     this.rebuildHardwareOutputRouting()
     if (previousRole) this.emit('speakerTestChange', null)
+    this.suspendContextIfIdle()
   }
 
   stopSpeakerTestTone(): void {
@@ -4455,7 +4547,7 @@ export class AudioEngine {
     this.stopSpeakerTestTone()
     await this.initContext()
     if (!this.context || !this.programDuckGainNode) return false
-    if (this.context.state === 'suspended') await this.context.resume()
+    await this.ensureContextRunning()
 
     const layout = getSpeakerLayoutDefinition(this.speakerProfile.layoutId)
     if (!layout.speakers.includes(speakerRole)) return false
@@ -5118,6 +5210,7 @@ export class AudioEngine {
       // Keep stereo behavior for stereo sinks. Enable explicit/discrete routing on multichannel sinks.
       this.applyChannelRoutingPreferences(this.audioBuffer?.numberOfChannels)
       this.applyAnalysisRoutingPreferences(this.audioBuffer?.numberOfChannels)
+      this.suspendContextIfIdle()
     } else if (Number.isFinite(options.sampleRate) && Number(options.sampleRate) > 0) {
       const requestedSampleRate = Math.max(8_000, Math.round(Number(options.sampleRate)))
       if (!options.allowSampleRateMismatch && Math.abs(this.context.sampleRate - requestedSampleRate) > 1) {
@@ -5983,46 +6076,45 @@ export class AudioEngine {
       }
     }
 
-    if (this.context.state === 'suspended') {
-      await this.context.resume()
-    }
-
-    const normalizedInputDeviceId = inputDeviceId.trim()
-    const selectedInputDeviceId = (
-      normalizedInputDeviceId.length > 0 && normalizedInputDeviceId !== 'default'
-    )
-      ? normalizedInputDeviceId
-      : null
-
-    let stream: MediaStream
+    this.calibrationActive = true
+    let stream: MediaStream | null = null
     try {
-      const audioConstraints: MediaTrackConstraints = {
-        channelCount: 1,
-        echoCancellation: false,
-        noiseSuppression: false,
-        autoGainControl: false
+      await this.ensureContextRunning()
+
+      const normalizedInputDeviceId = inputDeviceId.trim()
+      const selectedInputDeviceId = (
+        normalizedInputDeviceId.length > 0 && normalizedInputDeviceId !== 'default'
+      )
+        ? normalizedInputDeviceId
+        : null
+
+      try {
+        const audioConstraints: MediaTrackConstraints = {
+          channelCount: 1,
+          echoCancellation: false,
+          noiseSuppression: false,
+          autoGainControl: false
+        }
+
+        if (selectedInputDeviceId) {
+          audioConstraints.deviceId = { exact: selectedInputDeviceId }
+        }
+
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: audioConstraints,
+          video: false
+        })
+      } catch (error) {
+        const code = this.isLikelyPermissionDenied(error) ? 'mic-denied' : 'mic-unavailable'
+        return {
+          ok: false,
+          code,
+          message: code === 'mic-denied'
+            ? 'Microphone permission was denied for calibration.'
+            : 'Microphone is unavailable for calibration.'
+        }
       }
 
-      if (selectedInputDeviceId) {
-        audioConstraints.deviceId = { exact: selectedInputDeviceId }
-      }
-
-      stream = await navigator.mediaDevices.getUserMedia({
-        audio: audioConstraints,
-        video: false
-      })
-    } catch (error) {
-      const code = this.isLikelyPermissionDenied(error) ? 'mic-denied' : 'mic-unavailable'
-      return {
-        ok: false,
-        code,
-        message: code === 'mic-denied'
-          ? 'Microphone permission was denied for calibration.'
-          : 'Microphone is unavailable for calibration.'
-      }
-    }
-
-    try {
       const audioTrack = stream.getAudioTracks()[0] ?? null
       const trackSettings = audioTrack?.getSettings?.()
       const rawInputLatencySeconds = (
@@ -6112,7 +6204,11 @@ export class AudioEngine {
         message: 'Calibration failed unexpectedly.'
       }
     } finally {
-      stream.getTracks().forEach((track) => track.stop())
+      if (stream) {
+        stream.getTracks().forEach((track) => track.stop())
+      }
+      this.calibrationActive = false
+      this.suspendContextIfIdle()
     }
   }
 
@@ -8327,6 +8423,8 @@ export class AudioEngine {
         this.stopSource()
         this.releaseDecodedBuffers()
         this.emit('stateChange', this._playbackState)
+        this.syncStandardVisualizerStreaming()
+        this.suspendContextIfIdle()
         this.emit('ended')
         this.stopTimeUpdate()
       }
@@ -8345,6 +8443,8 @@ export class AudioEngine {
       this.stopSource()
       this.releaseDecodedBuffers()
       this.emit('stateChange', this._playbackState)
+      this.syncStandardVisualizerStreaming()
+      this.suspendContextIfIdle()
       this.emit('ended')
       this.stopTimeUpdate()
       return
@@ -8615,12 +8715,14 @@ export class AudioEngine {
 
       if (remoteState.started && remoteState.paused) {
         remoteState.paused = false
+        this.resumeContextIfSuspended()
         this.remoteStreamNode?.port.postMessage({
           type: 'set-playing',
           playing: true
         })
         this._playbackState = 'playing'
         this.emit('stateChange', this._playbackState)
+        this.syncStandardVisualizerStreaming()
         this.startTimeUpdate()
         return
       }
@@ -8639,11 +8741,9 @@ export class AudioEngine {
 
     if (!this.audioBuffer || !this.context) return
 
-    // Resume context if suspended (autoplay policy)
-    if (this.context.state === 'suspended') {
-      await this.context.resume()
-      this.assertCurrentLoadOperation(playLoadGeneration)
-    }
+    // Resume context if suspended (or wait out an in-flight suspend)
+    await this.ensureContextRunning()
+    this.assertCurrentLoadOperation(playLoadGeneration)
 
     // Rapid resume: a pause fade-out is still in flight and the source is still playing.
     // Cancel the teardown and ramp back up instead of restarting - gapless and click-free.
@@ -8654,6 +8754,7 @@ export class AudioEngine {
       this.setPlaybackAnchor(currentPos, now, this.getEffectivePlaybackRate())
       this._playbackState = 'playing'
       this.emit('stateChange', this._playbackState)
+      this.syncStandardVisualizerStreaming()
       this.startTimeUpdate()
       this.schedulePlaybackFade(1)
       if (this.nextBuffer) {
@@ -8692,6 +8793,7 @@ export class AudioEngine {
 
     this._playbackState = 'playing'
     this.emit('stateChange', this._playbackState)
+    this.syncStandardVisualizerStreaming()
     this.startTimeUpdate()
 
     // If we have a next buffer, schedule the gapless transition
@@ -8713,7 +8815,10 @@ export class AudioEngine {
     // and cancel its teardown so it cannot stop a later playback session.
     if (this.pauseFadeTimer != null) {
       this.clearPauseFadeTimer()
-      if (this._playbackState === 'paused') this.stopSource()
+      if (this._playbackState === 'paused') {
+        this.stopSource()
+        this.suspendContextIfIdle()
+      }
     }
     if (this.playbackFadeScheduled) this.schedulePlaybackFade(1)
   }
@@ -8789,7 +8894,9 @@ export class AudioEngine {
       })
       this._playbackState = 'paused'
       this.emit('stateChange', this._playbackState)
+      this.syncStandardVisualizerStreaming()
       this.stopTimeUpdate()
+      this.suspendContextIfIdle()
       return
     }
 
@@ -8803,6 +8910,7 @@ export class AudioEngine {
 
     this._playbackState = 'paused'
     this.emit('stateChange', this._playbackState)
+    this.syncStandardVisualizerStreaming()
     this.stopTimeUpdate()
 
     // Fade out, then tear down the source once it is silent. The source keeps playing during the
@@ -8810,6 +8918,7 @@ export class AudioEngine {
     this.clearPauseFadeTimer()
     if (!this._playbackFadeEnabled) {
       this.stopSource()
+      this.suspendContextIfIdle()
       return
     }
     this.schedulePlaybackFade(0)
@@ -8817,6 +8926,7 @@ export class AudioEngine {
       this.pauseFadeTimer = null
       if (this._playbackState === 'paused') {
         this.stopSource()
+        this.suspendContextIfIdle()
       }
     }, PLAYBACK_FADE_MS + FADE_STOP_EPSILON_MS)
   }
@@ -8869,6 +8979,8 @@ export class AudioEngine {
       this.hasPlaybackAnchor = false
       this._playbackState = 'stopped'
       this.emit('stateChange', this._playbackState)
+      this.syncStandardVisualizerStreaming()
+      this.suspendContextIfIdle()
       this.emit('timeUpdate', 0)
       this.notifyTrackChange()
       this.stopTimeUpdate()
@@ -8888,6 +9000,8 @@ export class AudioEngine {
     this.hasPlaybackAnchor = false
     this._playbackState = 'stopped'
     this.emit('stateChange', this._playbackState)
+    this.syncStandardVisualizerStreaming()
+    this.suspendContextIfIdle()
     this.emit('timeUpdate', 0)
     this.stopTimeUpdate()
   }
@@ -8938,6 +9052,7 @@ export class AudioEngine {
         } else {
           this._playbackState = 'paused'
           this.emit('stateChange', this._playbackState)
+          this.syncStandardVisualizerStreaming()
           this.emit('timeUpdate', clampedAbsoluteTime)
         }
         return

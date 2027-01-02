@@ -101,6 +101,7 @@ import type { CompanionApiScope } from '../../../types/companionApi'
 import type { DesktopIntegrationPrefs } from '../../../types/desktopIntegration'
 import NotchSettings from '../notch/NotchSettings'
 import JamewiSettings from '../jamewi/JamewiSettings'
+import GlideCursorSettings from '../settings/GlideCursorSettings'
 import ParallaxSettingsPanel from '../parallax/ParallaxSettingsPanel'
 
 type ResetActionId =
@@ -1774,6 +1775,7 @@ export default function SettingsView() {
 
           <div className="settings-content">
             {activeSectionId === 'devices' && <HardwareCompanionsPanel />}
+            {activeSectionId === 'cursor' && <GlideCursorSettings />}
             {activeSectionId === 'appearance' && (
             <section className="settings-section settings-section-panel">
             <div className="settings-section-head">

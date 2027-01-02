@@ -1,6 +1,13 @@
 import { contextBridge, ipcRenderer, webFrame } from 'electron'
 import type { NotchAPI } from '../types/notch'
 import type { JamewiAPI, JamewiPrefs, JamewiRuntimeState } from '../types/jamewi'
+import type {
+  SidraAPI,
+  SidraPrefs,
+  SidraReceiveChannel,
+  SidraRuntimeState,
+  SidraServiceId
+} from '../types/sidra'
 import { join } from 'path'
 import { existsSync } from 'fs'
 import { readFile } from 'fs/promises'
@@ -1038,6 +1045,24 @@ contextBridge.exposeInMainWorld('electronAPI', {
     openAstra: () => ipcRenderer.send('jamewi:openAstra'),
     ready: () => ipcRenderer.send('jamewi:ready'),
   } satisfies JamewiAPI,
+  sidra: {
+    getState: () => ipcRenderer.invoke('sidra:getState') as Promise<SidraRuntimeState>,
+    open: (options?: { url?: string; service?: SidraServiceId }) =>
+      ipcRenderer.invoke('sidra:open', options) as Promise<SidraRuntimeState>,
+    close: () => ipcRenderer.invoke('sidra:close') as Promise<SidraRuntimeState>,
+    openTrack: (songId: string) => ipcRenderer.invoke('sidra:openTrack', songId) as Promise<SidraRuntimeState>,
+    switchService: (service: SidraServiceId) =>
+      ipcRenderer.invoke('sidra:switchService', service) as Promise<SidraRuntimeState>,
+    setPrefs: (patch: Partial<SidraPrefs>) =>
+      ipcRenderer.invoke('sidra:setPrefs', patch) as Promise<SidraRuntimeState>,
+    sendCommand: (channel: SidraReceiveChannel, ...args: unknown[]) =>
+      ipcRenderer.invoke('sidra:command', channel, ...args) as Promise<boolean>,
+    onState: (callback: (state: SidraRuntimeState) => void) => {
+      const handler = (_: Electron.IpcRendererEvent, state: SidraRuntimeState) => callback(state)
+      ipcRenderer.on('sidra:state', handler)
+      return () => ipcRenderer.removeListener('sidra:state', handler)
+    }
+  } satisfies SidraAPI,
   miniPlayer: {
     open: () => ipcRenderer.invoke('mini-player:open'),
     close: () => ipcRenderer.invoke('mini-player:close'),
@@ -1672,7 +1697,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   startRemoteStream: (filePath: string, outputSampleRate: number, expectedChannels?: number | null) =>
     ipcRenderer.invoke('audio:startRemoteStream', filePath, outputSampleRate, expectedChannels) as Promise<RemoteStreamInfo>,
   cancelRemoteStream: (sessionId: number) => ipcRenderer.invoke('audio:cancelRemoteStream', sessionId) as Promise<void>,
-  appleMusicAuth: (params: { scriptText?: string; cookieHeader?: string; token?: string; disconnect?: boolean }) =>
+  appleMusicAuth: (params: { scriptText?: string; cookieHeader?: string; token?: string; developerToken?: string; disconnect?: boolean }) =>
     ipcRenderer.invoke('cloud-sync:apple-music-auth', params) as Promise<any>,
   appleMusicStatus: () =>
     ipcRenderer.invoke('cloud-sync:apple-music-status') as Promise<any>,
@@ -1696,6 +1721,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('cloud-sync:youtube-music-status') as Promise<any>,
   youtubeMusicDisconnect: () =>
     ipcRenderer.invoke('cloud-sync:youtube-music-disconnect') as Promise<any>,
+  youtubeMusicLoginWindow: () =>
+    ipcRenderer.invoke('cloud-sync:youtube-music-login-window') as Promise<any>,
   getYouTubeMusicFeed: (params?: { mood?: string; continuation?: string; browseId?: string; params?: string; forceRefresh?: boolean }) =>
     ipcRenderer.invoke('cloud-sync:get-ytm-feed', params) as Promise<any>,
   syncYouTubeMusicFeed: (params?: { force?: boolean }) =>
@@ -2121,6 +2148,7 @@ declare global {
       }
       notch: NotchAPI
       jamewi: JamewiAPI
+      sidra: SidraAPI
       miniPlayer: {
         open: () => Promise<void>
         close: () => Promise<void>
@@ -2433,7 +2461,7 @@ declare global {
       cancelProgressiveStream: (sessionId: number) => Promise<void>
       startRemoteStream: (filePath: string, outputSampleRate: number, expectedChannels?: number | null) => Promise<RemoteStreamInfo>
       cancelRemoteStream: (sessionId: number) => Promise<void>
-      appleMusicAuth: (params: { scriptText?: string; cookieHeader?: string; token?: string; disconnect?: boolean }) => Promise<any>
+      appleMusicAuth: (params: { scriptText?: string; cookieHeader?: string; token?: string; developerToken?: string; disconnect?: boolean }) => Promise<any>
       appleMusicStatus: () => Promise<any>
       appleMusicDisconnect: () => Promise<any>
       appleMusicLoginWindow: () => Promise<any>
@@ -2445,6 +2473,7 @@ declare global {
       youtubeMusicAuth: (params: { sapisid?: string; cookieHeader?: string; accessToken?: string; refreshToken?: string; disconnect?: boolean }) => Promise<any>
       youtubeMusicStatus: () => Promise<any>
       youtubeMusicDisconnect: () => Promise<any>
+      youtubeMusicLoginWindow: () => Promise<any>
       getYouTubeMusicFeed: (params?: { mood?: string; continuation?: string; browseId?: string; params?: string; forceRefresh?: boolean }) => Promise<any>
       syncYouTubeMusicFeed: (params?: { force?: boolean }) => Promise<any>
       getYouTubeMusicCachedFeed: () => Promise<any>

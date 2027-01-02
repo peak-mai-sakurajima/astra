@@ -127,6 +127,7 @@
   --lyrics-glow-base: 0px;
   --lyrics-wobble-amount: 0;
   --lyrics-wave-amount: 0;
+  --blyrics-animate-highlight-glow: 0;
 }
 
 /* Depth attenuation driven by data-depth-blur without multi-line filter blur rasterization thrashing or compositor box clipping. */

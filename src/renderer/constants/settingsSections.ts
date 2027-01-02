@@ -12,6 +12,11 @@ export const SETTINGS_SECTIONS = [
     keywords: ['theme', 'accent', 'cover art', 'color', 'visual', 'dark', 'light', 'background', 'playlist header', 'adaptive']
   },
   {
+    id: 'cursor',
+    label: 'Cursor',
+    keywords: ['cursor', 'mouse', 'pointer', 'glide', 'liquid glass', 'metal', 'ink', 'clay', 'contrast', 'trail', 'badge', 'dot', 'shake', 'shadow']
+  },
+  {
     id: 'library',
     label: 'Library',
     keywords: [
@@ -57,9 +62,14 @@ export const SETTINGS_SECTIONS = [
       'atmos',
       'dolby atmos',
       'lossless',
-      'hi-res',
       'catalog',
-      'match'
+      'match',
+      'sidra',
+      'widevine',
+      'vmp',
+      'castlabs',
+      'classical',
+      'web player'
     ]
   },
   {

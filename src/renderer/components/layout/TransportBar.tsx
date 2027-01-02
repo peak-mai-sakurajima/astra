@@ -258,21 +258,19 @@ export default function TransportBar() {
   const loadingStatus = usePlayerStore((s) => s.loadingStatus)
   const resolvedQueueLength = usePlayerStore((s) => s.getResolvedQueueLength())
 
-  const {
-    showQueue,
-    toggleQueue,
-    showInfoSidebar,
-    toggleInfoSidebar,
-    showRightSidebar,
-    toggleRightSidebar,
-    showPipelineShelf,
-    showLyricsShelf,
-    togglePipelineShelf,
-    toggleLyricsShelf,
-    closeLyricsShelf,
-    transportInfoLineMode,
-    setFullscreen
-  } = useUIStore()
+  const showQueue = useUIStore((s) => s.showQueue)
+  const toggleQueue = useUIStore((s) => s.toggleQueue)
+  const showInfoSidebar = useUIStore((s) => s.showInfoSidebar)
+  const toggleInfoSidebar = useUIStore((s) => s.toggleInfoSidebar)
+  const showRightSidebar = useUIStore((s) => s.showRightSidebar)
+  const toggleRightSidebar = useUIStore((s) => s.toggleRightSidebar)
+  const showPipelineShelf = useUIStore((s) => s.showPipelineShelf)
+  const showLyricsShelf = useUIStore((s) => s.showLyricsShelf)
+  const togglePipelineShelf = useUIStore((s) => s.togglePipelineShelf)
+  const toggleLyricsShelf = useUIStore((s) => s.toggleLyricsShelf)
+  const closeLyricsShelf = useUIStore((s) => s.closeLyricsShelf)
+  const transportInfoLineMode = useUIStore((s) => s.transportInfoLineMode)
+  const setFullscreen = useUIStore((s) => s.setFullscreen)
   const lyricsPopoutIsOpen = useLyricsPopoutStore((s) => s.windowState.isOpen)
   const jamewiIsOpen = useJamewiStore((s) => s.state.isOpen)
   const eqEnabled = useEQStore((s) => s.enabled)
@@ -658,7 +656,11 @@ export default function TransportBar() {
                   {showAtmosBadge && (
                     <span
                       className="transport-audio-badge transport-audio-badge-atmos"
-                      title="Dolby Atmos Spatial Audio"
+                      title={
+                        currentTrack?.sourceType === 'apple_music' || currentTrack?.path?.startsWith('apple_music://')
+                          ? 'Apple Music catalog trait: Dolby Atmos (NOT supported by Astra internal fallback or Sidra Web Player; requires the native Apple Music app on Windows/macOS)'
+                          : 'Dolby Atmos Spatial Audio'
+                      }
                     >
                       ATMOS
                     </span>
@@ -674,7 +676,11 @@ export default function TransportBar() {
                   {isHiRes && (
                     <span
                       className="transport-audio-badge transport-audio-badge-hires"
-                      title={`Hi-Res Audio${currentTrack?.bitDepth ? ` - ${currentTrack.bitDepth}-bit` : ''}${currentTrack?.sampleRate ? ` - ${(currentTrack.sampleRate / 1000).toFixed(1)}kHz` : ''}`}
+                      title={
+                        currentTrack?.sourceType === 'apple_music' || currentTrack?.path?.startsWith('apple_music://')
+                          ? 'Apple Music catalog trait: Hi-Res (not targeted; Astra internal fallback plays lossy audio or 30s preview, and Sidra Web Player targets standard 16-bit/44.1-48 kHz Lossless)'
+                          : `Hi-Res Audio${currentTrack?.bitDepth ? ` - ${currentTrack.bitDepth}-bit` : ''}${currentTrack?.sampleRate ? ` - ${(currentTrack.sampleRate / 1000).toFixed(1)}kHz` : ''}`
+                      }
                     >
                       HI-RES
                     </span>
@@ -682,7 +688,11 @@ export default function TransportBar() {
                   {!isHiRes && isLossless && (
                     <span
                       className="transport-audio-badge transport-audio-badge-lossless"
-                      title={`Lossless Audio - ${currentTrack?.format?.toUpperCase() ?? 'PCM'}`}
+                      title={
+                        currentTrack?.sourceType === 'apple_music' || currentTrack?.path?.startsWith('apple_music://')
+                          ? 'Apple Music catalog trait: Lossless (Astra internal fallback plays lossy audio or 30s preview; use Sidra Web Player on CastLabs + EVS build for real ALAC 16-bit/44.1-48 kHz Lossless)'
+                          : `Lossless Audio - ${currentTrack?.format?.toUpperCase() ?? 'PCM'}`
+                      }
                     >
                       LOSSLESS
                     </span>

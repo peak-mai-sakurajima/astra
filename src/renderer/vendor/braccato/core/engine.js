@@ -39,7 +39,7 @@ const ENABLE_ANIMATION_TIMING_LOGS = registerThemeSetting("blyrics-debug-animati
 const ANIMATION_TIMING_LOG_WINDOW_MS = 3000;
 const ANIMATION_TIMING_LOG_INTERVAL_MS = 750;
 const ANIMATION_TIMING_LOG_THRESHOLD_MS = 30;
-const ANIMATION_TIMING_RESET_THRESHOLD_MS = 100;
+const ANIMATION_TIMING_RESET_THRESHOLD_MS = 250;
 const ANIMATION_TIMING_ACCUMULATION_DECAY = 1.08;
 const ANIMATION_TIMING_ACCUMULATION_WEIGHT = 0.4;
 const ANIMATION_TIMING_LEARN_RATE = 0.08;
@@ -333,6 +333,10 @@ function resetPartAnimations(part) {
             pool.push(animation);
     }
     part.animations = [];
+    if (part.lyricElement?.hasAttribute?.("data-glow-active")) {
+        part.lyricElement.removeAttribute("data-glow-active");
+        part.lyricElement.style.removeProperty("--blyrics-word-glow-shadow");
+    }
 }
 function resetLineAnimations(lineData) {
     const children = [lineData, ...lineData.parts];
@@ -719,6 +723,177 @@ function activeTextGlowKeyframes(config, part) {
         ];
     return [{ filter: config.highlight.glowFrom }, { filter: config.highlight.glowTo }];
 }
+function splitTopLevelFunctions(input) {
+    const parts = [];
+    let i = 0;
+    const len = input.length;
+    while (i < len) {
+        while (i < len && /\s/.test(input[i])) i += 1;
+        if (i >= len) break;
+        const start = i;
+        let depth = 0;
+        let quote = null;
+        while (i < len) {
+            const ch = input[i];
+            if (quote) {
+                if (ch === "\\") i += 1;
+                else if (ch === quote) quote = null;
+            }
+            else if (ch === "\"" || ch === "'") {
+                quote = ch;
+            }
+            else if (ch === "(") {
+                depth += 1;
+            }
+            else if (ch === ")") {
+                depth -= 1;
+                if (depth === 0) {
+                    i += 1;
+                    break;
+                }
+            }
+            else if (depth === 0 && /\s/.test(ch)) {
+                break;
+            }
+            i += 1;
+        }
+        const token = input.slice(start, i).trim();
+        if (token) parts.push(token);
+    }
+    return parts;
+}
+function isStrictLengthOrCalc(token) {
+    return /^-?(?:\d+\.?\d*|\.\d+)(?:px|rem|em|ex|ch|vw|vh|vmin|vmax|pt|pc|cm|mm|in)?$/i.test(token)
+        || /^(?:calc|min|max|clamp)\(/i.test(token);
+}
+function isZeroLengthCss(token) {
+    if (typeof token !== "string") return true;
+    const trimmed = token.trim().toLowerCase();
+    if (trimmed === "") return true;
+    if (/^-?(?:0+\.?0*|\.0+)(?:px|rem|em|ex|ch|vw|vh|vmin|vmax|%|pt|pc|cm|mm|in)?$/.test(trimmed)) {
+        return true;
+    }
+    const calcMatch = trimmed.match(/^calc\((.+)\)$/);
+    if (!calcMatch) return false;
+    const inner = calcMatch[1].trim();
+    // Split only on top-level '*' when there are no top-level '+' or '-' operators.
+    let depth = 0;
+    const factors = [];
+    let start = 0;
+    for (let i = 0; i < inner.length; i += 1) {
+        const ch = inner[i];
+        if (ch === "(") depth += 1;
+        else if (ch === ")") depth -= 1;
+        else if (depth === 0) {
+            if (ch === "+" || ch === "-") return false;
+            if (ch === "*") {
+                factors.push(inner.slice(start, i).trim());
+                start = i + 1;
+            }
+        }
+    }
+    factors.push(inner.slice(start).trim());
+    return factors.some((factor) => /^-?(?:0+\.?0*|\.0+)(?:px|rem|em|ex|ch|vw|vh|vmin|vmax|%|pt|pc|cm|mm|in)?$/.test(factor));
+}
+function parseSingleDropShadow(fnToken) {
+    const match = fnToken.match(/^drop-shadow\(([\s\S]*)\)$/i);
+    if (!match) return null;
+    const tokens = splitTopLevelFunctions(match[1]);
+    if (tokens.length < 3 || tokens.length > 4) return null;
+    let ox, oy, blur, color;
+    if (isStrictLengthOrCalc(tokens[0]) && isStrictLengthOrCalc(tokens[1])) {
+        ox = tokens[0];
+        oy = tokens[1];
+        if (tokens.length === 4) {
+            blur = tokens[2];
+            color = tokens[3];
+        }
+        else {
+            blur = "0px";
+            color = tokens[2];
+        }
+    }
+    else if (tokens.length >= 3 && isStrictLengthOrCalc(tokens[1]) && isStrictLengthOrCalc(tokens[2])) {
+        color = tokens[0];
+        ox = tokens[1];
+        oy = tokens[2];
+        blur = tokens.length === 4 ? tokens[3] : "0px";
+    }
+    else {
+        return null;
+    }
+    const isZero = isZeroLengthCss(ox) && isZeroLengthCss(oy) && isZeroLengthCss(blur);
+    return { ox, oy, blur, color, isZero, css: `${ox} ${oy} ${blur} ${color}` };
+}
+export function parseDropShadowGlow(filterValue, fallbackRadius, fallbackColor) {
+    if (typeof filterValue === "string") {
+        const trimmed = filterValue.trim();
+        if (trimmed === "" || trimmed === "none") {
+            return { radius: "0px", color: "transparent", css: "none", isZero: true, layers: [] };
+        }
+        const fns = splitTopLevelFunctions(trimmed);
+        if (fns.length === 0) return null;
+        const layers = [];
+        for (const fn of fns) {
+            const parsed = parseSingleDropShadow(fn);
+            if (!parsed) return null;
+            layers.push(parsed);
+        }
+        const allZero = layers.every((layer) => layer.isZero);
+        return {
+            radius: layers[0].blur,
+            color: layers[0].color,
+            css: layers.map((layer) => layer.css).join(", "),
+            isZero: allZero,
+            layers,
+        };
+    }
+    if (!fallbackRadius || isZeroLengthCss(fallbackRadius)) {
+        return { radius: "0px", color: "transparent", css: "none", isZero: true, layers: [] };
+    }
+    const color = fallbackColor || "var(--blyrics-glow-color)";
+    return {
+        radius: fallbackRadius,
+        color,
+        css: `0 0 ${fallbackRadius} ${color}`,
+        isZero: false,
+        layers: [{ ox: "0", oy: "0", blur: fallbackRadius, color, isZero: false, css: `0 0 ${fallbackRadius} ${color}` }],
+    };
+}
+export function resolveBaseGlowLayer(config) {
+    const from = parseDropShadowGlow(config.highlight.glowFrom, config.highlight.imageGlowFrom || "0.8rem", "var(--blyrics-glow-color)");
+    const to = parseDropShadowGlow(config.highlight.glowTo, config.highlight.imageGlowTo || "0px", "transparent");
+    if (!from && !to) return null;
+    const fromZero = from ? from.isZero : true;
+    const toZero = to ? to.isZero : true;
+    if (fromZero && toZero) return null;
+    if (!fromZero && from && from.layers.length > 0) {
+        return {
+            textShadow: from.css,
+            fromOpacity: 1,
+            toOpacity: toZero ? 0 : 0.45,
+        };
+    }
+    return {
+        textShadow: to && to.layers.length > 0 ? to.css : "0 0 0px transparent",
+        fromOpacity: 0,
+        toOpacity: 0.45,
+    };
+}
+export function activeBaseTextShadowKeyframes(config) {
+    const from = parseDropShadowGlow(config.highlight.glowFrom, config.highlight.imageGlowFrom || "0.8rem", "var(--blyrics-glow-color)");
+    const to = parseDropShadowGlow(config.highlight.glowTo, config.highlight.imageGlowTo || "0px", "transparent");
+    if (!from && !to) return null;
+    if ((from ? from.isZero : true) && (to ? to.isZero : true)) {
+        return null;
+    }
+    const fromCss = from && from.layers.length > 0 ? from.css : "0 0 0px transparent";
+    const toCss = to && to.layers.length > 0 ? to.css : "0 0 0px transparent";
+    return [
+        { textShadow: fromCss },
+        { textShadow: toCss },
+    ];
+}
 function activeTextVisibleKeyframes() {
     return [{ opacity: 1 }, { opacity: 1 }];
 }
@@ -750,17 +925,17 @@ function lineSyncedTextKeyframes(config) {
         },
     ];
 }
-function fadeOutTextKeyframes(config, part) {
+function fadeOutTextKeyframes(config, _part) {
     return [
         {
             opacity: 1,
-            filter: part.imageLayers ? "none" : config.highlight.glowTo,
+            filter: "none",
             "--lyric-transition-amount-start": config.highlight.swipeStartTo,
             "--lyric-transition-amount-end": config.highlight.swipeEndTo,
         },
         {
             opacity: 0,
-            filter: part.imageLayers ? "none" : config.highlight.glowTo,
+            filter: "none",
             "--lyric-transition-amount-start": config.highlight.swipeStartTo,
             "--lyric-transition-amount-end": config.highlight.swipeEndTo,
         },
@@ -837,6 +1012,41 @@ export function planLetterMaskSweep(swipe, letterCount, swipeDurationMs, rtl) {
         return { keyframes, delayMs: 0, durationMs, easing: swipe.easing };
     });
 }
+// Compositor-friendly per-letter clip reveal used at runtime to avoid per-frame mask repainting.
+export function planLetterClipSweep(swipe, letterCount, swipeDurationMs, rtl) {
+    if (letterCount <= 0)
+        return [];
+    const windows = computeLetterSwipeWindows({ ...swipe, easing: "linear" }, letterCount, swipeDurationMs);
+    if (!windows)
+        return [];
+    const hidden = rtl ? "inset(-25% 0% -25% 100%)" : "inset(-25% 100% -25% 0%)";
+    const revealed = "inset(-25% 0% -25% 0%)";
+    const linear = swipe.easing === "linear";
+    const durationMs = swipeDurationMs > 0 ? swipeDurationMs : 1;
+    return windows.map((window) => {
+        if (linear) {
+            return {
+                keyframes: [
+                    { offset: 0, clipPath: hidden },
+                    { offset: 1, clipPath: revealed },
+                ],
+                delayMs: window.delayMs,
+                durationMs: window.durationMs,
+                easing: "linear",
+            };
+        }
+        const revealStart = clamp(window.delayMs / durationMs, 0, 1);
+        const revealEnd = clamp((window.delayMs + window.durationMs) / durationMs, 0, 1);
+        const keyframes = [{ offset: 0, clipPath: hidden }];
+        if (revealStart > 0)
+            keyframes.push({ offset: revealStart, clipPath: hidden });
+        if (revealEnd > revealStart)
+            keyframes.push({ offset: revealEnd, clipPath: revealed });
+        if (revealEnd < 1)
+            keyframes.push({ offset: 1, clipPath: revealed });
+        return { keyframes, delayMs: 0, durationMs, easing: swipe.easing };
+    });
+}
 function swipeRamp(config) {
     return {
         easing: config.highlight.swipeEasing,
@@ -883,15 +1093,11 @@ function startRichSyncedHighlightAnimations(engine, part, config, swipeTimeMs, w
         const swipeCurrentTimeMs = correctedAnimationTimeMs(swipeTimeMs, appliedTimingOffsetMs, swipeDurationMs);
         const highlightLetters = part.highlightLetterElements;
         if (highlightLetters && highlightLetters.length > 0) {
-            const sweeps = planLetterMaskSweep(swipeRamp(config), highlightLetters.length, swipeDurationMs, part.highlightElement.classList.contains(RTL_CLASS));
+            const sweeps = planLetterClipSweep(swipeRamp(config), highlightLetters.length, swipeDurationMs, part.highlightElement.classList.contains(RTL_CLASS));
             sweeps.forEach((sweep, index) => {
                 const targets = [highlightLetters[index], part.imageLayers?.glowLetters[index]].filter((target) => target !== undefined);
                 for (const target of targets) {
-                    const animation = trackLyricAnimationTiming(engine, target.animate(sweep.keyframes.map(frame => ({
-                        offset: frame.offset,
-                        maskPosition: frame.maskPosition,
-                        WebkitMaskPosition: frame.maskPosition,
-                    })), { duration: sweep.durationMs, delay: sweep.delayMs, easing: sweep.easing, fill: "both" }), 
+                    const animation = trackLyricAnimationTiming(engine, target.animate(sweep.keyframes, { duration: sweep.durationMs, delay: sweep.delayMs, easing: sweep.easing, fill: "both" }), 
                     // The last letter's sweep ends last, so it alone covers the whole word.
                     index === sweeps.length - 1 && target === highlightLetters[index]
                         ? swipeTiming
@@ -922,13 +1128,40 @@ function startRichSyncedHighlightAnimations(engine, part, config, swipeTimeMs, w
     animations.push(opacityAnimation);
     let glowAnimation;
     if (config.enabled.highlightGlow && !part.glowSuppressed) {
-        glowAnimation = trackLyricAnimationTiming(engine, (part.imageLayers?.glow ?? highlight).animate(activeTextGlowKeyframes(config, part), {
-            duration: glowDurationMs,
-            easing: config.highlight.glowEasing,
-            fill: part.imageLayers ? "forwards" : config.highlight.glowRestingInvisible ? "none" : "forwards",
-        }), { appliedTimingOffsetMs, offsetMs: 0 });
-        glowAnimation.currentTime = correctedAnimationTimeMs(wordTimeMs, appliedTimingOffsetMs, glowDurationMs);
-        animations.push(glowAnimation);
+        if (part.imageLayers?.glow) {
+            glowAnimation = trackLyricAnimationTiming(engine, part.imageLayers.glow.animate(activeTextGlowKeyframes(config, part), {
+                duration: glowDurationMs,
+                easing: config.highlight.glowEasing,
+                fill: "forwards",
+            }), { appliedTimingOffsetMs, offsetMs: 0 });
+            glowAnimation.currentTime = correctedAnimationTimeMs(wordTimeMs, appliedTimingOffsetMs, glowDurationMs);
+            animations.push(glowAnimation);
+        }
+        else {
+            // Render non-image glow on an unmasked ::before pseudo-element with a static text-shadow
+            // and animate only GPU-composited opacity so Chromium avoids per-frame glyph blur rasterization.
+            // Skip allocating a WAAPI animation entirely when both radii are zero (minimal/static modes).
+            const glowLayer = resolveBaseGlowLayer(config);
+            if (glowLayer) {
+                const wordEl = part.lyricElement;
+                if (wordEl.getAttribute("data-glow-text") === null) {
+                    wordEl.setAttribute("data-glow-text", wordEl.textContent || "");
+                }
+                wordEl.style.setProperty("--blyrics-word-glow-shadow", glowLayer.textShadow);
+                wordEl.setAttribute("data-glow-active", "true");
+                glowAnimation = trackLyricAnimationTiming(engine, wordEl.animate([
+                    { opacity: glowLayer.fromOpacity },
+                    { opacity: glowLayer.toOpacity },
+                ], {
+                    duration: glowDurationMs,
+                    easing: config.highlight.glowEasing,
+                    fill: config.highlight.glowRestingInvisible ? "none" : "forwards",
+                    pseudoElement: "::before",
+                }), { appliedTimingOffsetMs, offsetMs: 0 });
+                glowAnimation.currentTime = correctedAnimationTimeMs(wordTimeMs, appliedTimingOffsetMs, glowDurationMs);
+                animations.push(glowAnimation);
+            }
+        }
     }
     return { animations, swipe: swipeAnimation, fade: opacityAnimation, glow: glowAnimation };
 }
@@ -1105,6 +1338,28 @@ function startWordExitAnimation(part, config, imagePaint = []) {
         fill: "none",
     });
     part.animations = [animation, ...mirrorImageHighlightAnimations(part, [animation])];
+    // Custom themes with a non-zero resting glowTo fade the ::before glow layer opacity
+    // smoothly during exit without re-rasterizing text-shadow blur per frame.
+    if (!part.imageLayers && !config.highlight.glowRestingInvisible && config.enabled.highlightGlow && !part.glowSuppressed) {
+        const glowLayer = resolveBaseGlowLayer(config);
+        if (glowLayer) {
+            const wordEl = part.lyricElement;
+            if (wordEl.getAttribute("data-glow-text") === null) {
+                wordEl.setAttribute("data-glow-text", wordEl.textContent || "");
+            }
+            wordEl.style.setProperty("--blyrics-word-glow-shadow", glowLayer.textShadow);
+            wordEl.setAttribute("data-glow-active", "true");
+            part.animations.push(wordEl.animate([
+                { opacity: glowLayer.toOpacity },
+                { opacity: 0 },
+            ], {
+                duration: fadeDuration,
+                easing: config.enabled.highlightFade ? config.highlight.fadeOutEasing : "linear",
+                fill: "none",
+                pseudoElement: "::before",
+            }));
+        }
+    }
     // Keep the current blur, letter masks and motion visible until the parent fade ends.
     for (const { target, frame } of imagePaint) {
         part.animations.push(target.animate([frame, frame], { duration: fadeDuration, fill: "none" }));
@@ -1129,7 +1384,7 @@ function startLineExitAnimations(engine, lineData, config, currentTime) {
         }
         for (const target of [...(part.highlightLetterElements ?? []), ...part.imageLayers.glowLetters]) {
             const letterStyle = engine.window.getComputedStyle(target);
-            paint.push({ target, frame: { maskPosition: letterStyle.maskPosition, transform: letterStyle.transform } });
+            paint.push({ target, frame: { clipPath: letterStyle.clipPath, transform: letterStyle.transform } });
         }
         imagePaint.set(part, paint);
     }
@@ -1339,8 +1594,8 @@ function isGlowRestingInvisible(glowTo) {
     const value = glowTo.trim();
     if (value === "" || value === "none")
         return true;
-    const match = value.match(/^drop-shadow\(\s*0\s+0\s+(\S+)\s+var\(--blyrics-glow-color\)\)$/);
-    return match ? Number.parseFloat(match[1]) === 0 : false;
+    const parsed = parseDropShadowGlow(value, "", "transparent");
+    return parsed ? parsed.isZero : false;
 }
 function readAnimationConfig(engine, lyricsElement) {
     const prefersReducedMotion = engine.window.matchMedia(REDUCED_MOTION_QUERY).matches;

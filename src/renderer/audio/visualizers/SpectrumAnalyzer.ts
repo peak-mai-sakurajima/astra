@@ -1,7 +1,11 @@
 import { buildFrequencyGuides, clampFrequencyRangeToNyquist, frequencyAtNormalizedPosition, type FrequencyScaleMode } from '../../../types/frequencyScale'
 import { audioEngine } from '../AudioEngine'
 import { spectrum as defaultNativeSpectrum, warnNativeUnavailableOnce, type SpectrumNativeAnalyzer } from '../native/index'
-import { defaultVisualizerSessionSource, type VisualizerSessionSource } from './dataSource'
+import {
+  defaultVisualizerSessionSource,
+  shouldAnimateVisualizerSession,
+  type VisualizerSessionSource,
+} from './dataSource'
 import { FrameScheduler } from './frameScheduler'
 import { VisualizerFrameLoop } from './visualizerFrameLoop'
 import { parseColorToRgba } from '../../utils/color'
@@ -245,6 +249,7 @@ export class SpectrumAnalyzer {
   private staticLayerCtx: CanvasRenderingContext2D
   private staticLayerKey = ''
   private unsubscribeSessionChange: (() => void) | null = null
+  private unsubscribeAnimationChange: (() => void) | null = null
   private barConfigurationKey = ''
   private warnedMissingBarFrames = false
 
@@ -302,7 +307,7 @@ export class SpectrumAnalyzer {
       frameScheduler,
       // Spectrum DSP is native-only; stop the loop after one frame when native is
       // unavailable (warned once) rather than spinning — preserves Astra fallback behavior.
-      shouldRun: () => this.isNativeAvailable() && this.dataSource.isPlaying(),
+      shouldRun: () => this.isNativeAvailable() && shouldAnimateVisualizerSession(this.dataSource),
       onFrame: this.drawFrame,
     })
     this.staticLayerCanvas = document.createElement('canvas')
@@ -319,10 +324,17 @@ export class SpectrumAnalyzer {
     if (this.unsubscribeSessionChange) {
       this.unsubscribeSessionChange()
     }
+    if (this.unsubscribeAnimationChange) {
+      this.unsubscribeAnimationChange()
+      this.unsubscribeAnimationChange = null
+    }
 
     this.unsubscribeSessionChange = this.dataSource.subscribeToSessionChanges(() => {
       this.resetState()
     })
+    this.unsubscribeAnimationChange = this.dataSource.subscribeToAnimationChanges?.(() => {
+      this.frameLoop.invalidate()
+    }) ?? null
   }
 
   private initNative(): void {
@@ -1412,6 +1424,10 @@ export class SpectrumAnalyzer {
     if (this.unsubscribeSessionChange) {
       this.unsubscribeSessionChange()
       this.unsubscribeSessionChange = null
+    }
+    if (this.unsubscribeAnimationChange) {
+      this.unsubscribeAnimationChange()
+      this.unsubscribeAnimationChange = null
     }
 
     if (this.isNativeAvailable()) {

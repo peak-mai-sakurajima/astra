@@ -10,6 +10,7 @@
  */
 
 const ADAPTIVE_RENDER_QUANTUM = 128
+const ADAPTIVE_SILENCE_EPS = 1e-7
 const ADAPTIVE_ROLE_CODES = {
   FL: 1,
   FR: 2,
@@ -39,6 +40,10 @@ class AdaptiveUpmixProcessor extends AudioWorkletProcessor {
     this.inputPointer = 0
     this.outputPointer = 0
     this.latencyFrames = 0
+    this.silenceTailFrames = 4096
+    this.silentFrames = 0
+    this.outputSilentFrames = 0
+    this.bypassed = false
     this.rawDelayLeft = new Float32Array(1)
     this.rawDelayRight = new Float32Array(1)
     this.rawDelayWrite = 0
@@ -74,11 +79,17 @@ class AdaptiveUpmixProcessor extends AudioWorkletProcessor {
       }
       const latencyFrames = exports.adaptive_init(sampleRate, this.roles.length, 0)
       if (!latencyFrames) throw new Error(`Unsupported Adaptive configuration at ${sampleRate} Hz`)
+      const fftSize = exports.adaptive_fft_size()
       this.wasm = exports
       this.heapF32 = new Float32Array(exports.memory.buffer)
       this.inputPointer = exports.adaptive_input_ptr() / 4
       this.outputPointer = exports.adaptive_output_ptr() / 4
       this.latencyFrames = latencyFrames
+      // Hold WASM active long enough for both FFT overlap-add and the 16 ms surround delay to drain.
+      this.silenceTailFrames = Math.max(latencyFrames * 2, fftSize * 2 + Math.ceil(sampleRate * 0.02))
+      this.silentFrames = 0
+      this.outputSilentFrames = 0
+      this.bypassed = false
       this.rawDelayLeft = new Float32Array(Math.max(1, latencyFrames))
       this.rawDelayRight = new Float32Array(Math.max(1, latencyFrames))
       this.rawDelayWrite = 0
@@ -86,7 +97,7 @@ class AdaptiveUpmixProcessor extends AudioWorkletProcessor {
       this.port.postMessage({
         type: 'ready',
         latencyFrames,
-        fftSize: exports.adaptive_fft_size(),
+        fftSize,
       })
     } catch (error) {
       this.state = 'error'
@@ -102,6 +113,21 @@ class AdaptiveUpmixProcessor extends AudioWorkletProcessor {
     this.rawDelayLeft.fill(0)
     this.rawDelayRight.fill(0)
     this.rawDelayWrite = 0
+    this.silentFrames = 0
+    this.outputSilentFrames = 0
+    this.bypassed = false
+  }
+
+  isInputSilent(left, right, frames) {
+    if (!left && !right) return true
+    for (let frame = 0; frame < frames; frame++) {
+      const l = left ? left[frame] : 0
+      const r = right ? right[frame] : l
+      if (!(Math.abs(l) <= ADAPTIVE_SILENCE_EPS && Math.abs(r) <= ADAPTIVE_SILENCE_EPS)) {
+        return false
+      }
+    }
+    return true
   }
 
   process(inputs, outputs) {
@@ -117,6 +143,19 @@ class AdaptiveUpmixProcessor extends AudioWorkletProcessor {
       return true
     }
 
+    const inputSilent = this.isInputSilent(left, right, frames)
+    if (inputSilent) {
+      this.silentFrames += frames
+      if (this.bypassed) {
+        for (let channel = 0; channel < output.length; channel++) output[channel].fill(0)
+        return true
+      }
+    } else {
+      this.silentFrames = 0
+      this.outputSilentFrames = 0
+      this.bypassed = false
+    }
+
     try {
       const heap = this.heapF32
       for (let frame = 0; frame < frames; frame++) {
@@ -125,6 +164,7 @@ class AdaptiveUpmixProcessor extends AudioWorkletProcessor {
       }
       if (!this.wasm.adaptive_process(frames)) throw new Error('Adaptive processing failed')
 
+      let blockSilent = inputSilent
       for (let frame = 0; frame < frames; frame++) {
         const inLeft = left?.[frame] ?? 0
         const inRight = right?.[frame] ?? inLeft
@@ -136,13 +176,32 @@ class AdaptiveUpmixProcessor extends AudioWorkletProcessor {
 
         for (let channel = 0; channel < output.length; channel++) {
           const override = this.overrides[channel] ?? -1
-          output[channel][frame] = override === -2
+          const sample = override === -2
             ? 0
             : override === 0
               ? rawLeft
               : override === 1
                 ? rawRight
                 : heap[this.outputPointer + frame * output.length + channel]
+          output[channel][frame] = sample
+          if (blockSilent && !(Math.abs(sample) <= ADAPTIVE_SILENCE_EPS)) {
+            blockSilent = false
+          }
+        }
+      }
+
+      if (inputSilent) {
+        if (blockSilent) {
+          this.outputSilentFrames += frames
+          if (this.silentFrames >= this.silenceTailFrames && this.outputSilentFrames >= ADAPTIVE_RENDER_QUANTUM * 2) {
+            this.wasm.adaptive_reset()
+            this.rawDelayLeft.fill(0)
+            this.rawDelayRight.fill(0)
+            this.rawDelayWrite = 0
+            this.bypassed = true
+          }
+        } else {
+          this.outputSilentFrames = 0
         }
       }
     } catch (error) {

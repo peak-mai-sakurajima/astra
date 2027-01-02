@@ -803,6 +803,19 @@ export default function SearchView() {
 
                         {/* Quick Actions */}
                         <div className="search-track-col-actions" role="cell" onClick={(e) => e.stopPropagation()}>
+                          {item.source === 'apple_music' && (
+                            <button
+                              type="button"
+                              className="search-row-action-btn"
+                              onClick={() => {
+                                void window.electronAPI.sidra?.openTrack(item.id).catch(() => {})
+                              }}
+                              title="Open track in Apple Music Web Player (Sidra)"
+                              aria-label="Open in Apple Music Web Player"
+                            >
+                              <span>Web Player</span>
+                            </button>
+                          )}
                           <button
                             type="button"
                             className="search-row-action-btn"

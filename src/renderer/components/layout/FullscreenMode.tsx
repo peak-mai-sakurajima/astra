@@ -757,33 +757,37 @@ export default function FullscreenMode({ presencePhase }: { presencePhase: Prese
       data-controller-scope="overlay"
       data-controller-exclude={isExiting ? 'true' : undefined}
     >
-      <div className="fullscreen-backdrop" aria-hidden="true">
-        {showPreviousBackdropLayer && (
-          <div className={`fullscreen-backdrop-layer fullscreen-backdrop-layer-previous ${isBackdropCrossfading ? 'is-fading' : ''}`}>
-            {previousBackdropArtwork ? (
-              <img className="fullscreen-backdrop-image" src={previousBackdropArtwork} alt="" />
-            ) : (
-              <div className="fullscreen-backdrop-fallback" />
+      {!isLyricsFullscreen && (
+        <>
+          <div className="fullscreen-backdrop" aria-hidden="true">
+            {showPreviousBackdropLayer && (
+              <div className={`fullscreen-backdrop-layer fullscreen-backdrop-layer-previous ${isBackdropCrossfading ? 'is-fading' : ''}`}>
+                {previousBackdropArtwork ? (
+                  <img className="fullscreen-backdrop-image" src={previousBackdropArtwork} alt="" />
+                ) : (
+                  <div className="fullscreen-backdrop-fallback" />
+                )}
+              </div>
             )}
+
+            <div className={`fullscreen-backdrop-layer fullscreen-backdrop-layer-current ${isBackdropCrossfading ? 'is-entering' : ''}`}>
+              {activeBackdropArtwork ? (
+                <img className="fullscreen-backdrop-image" src={activeBackdropArtwork} alt="" />
+              ) : (
+                <div className="fullscreen-backdrop-fallback" />
+              )}
+            </div>
+
+            <div className="fullscreen-backdrop-colorwash" />
+            <div className="fullscreen-backdrop-scrim" />
           </div>
-        )}
 
-        <div className={`fullscreen-backdrop-layer fullscreen-backdrop-layer-current ${isBackdropCrossfading ? 'is-entering' : ''}`}>
-          {activeBackdropArtwork ? (
-            <img className="fullscreen-backdrop-image" src={activeBackdropArtwork} alt="" />
-          ) : (
-            <div className="fullscreen-backdrop-fallback" />
-          )}
-        </div>
-
-        <div className="fullscreen-backdrop-colorwash" />
-        <div className="fullscreen-backdrop-scrim" />
-      </div>
-
-      <FullscreenAmbientSpectrum
-        className={!currentTrack ? 'is-idle' : ''}
-        opacityIntent="subtle"
-      />
+          <FullscreenAmbientSpectrum
+            className={!currentTrack ? 'is-idle' : ''}
+            opacityIntent="subtle"
+          />
+        </>
+      )}
 
       <button
         className="fullscreen-close"

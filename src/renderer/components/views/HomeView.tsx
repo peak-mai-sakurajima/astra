@@ -946,6 +946,7 @@ export default function HomeView() {
 
       drawPixelSky(skyCanvas, skyContext, width, height, currentPalette)
       applyCardTint(currentPalette)
+      drawStarField(starContext, width, height, starField, currentPalette.starOpacity, performance.now())
       lastSkyMinute = getMinuteStamp(new Date())
     }
 
@@ -969,24 +970,77 @@ export default function HomeView() {
       }
     }
 
+    let frameTimerId: number | null = null
+    let daytimeTimerId: number | null = null
+    const STARFIELD_FRAME_INTERVAL_MS = 80
+
+    const scheduleNextFrame = () => {
+      if (!isActive || document.hidden || frameTimerId !== null || rafId !== null) return
+      frameTimerId = window.setTimeout(() => {
+        frameTimerId = null
+        if (!isActive || document.hidden) return
+        rafId = window.requestAnimationFrame(drawFrame)
+      }, STARFIELD_FRAME_INTERVAL_MS)
+    }
+
+    const scheduleDaytimeCheck = () => {
+      if (!isActive || daytimeTimerId !== null) return
+      const delayMs = Math.max(1000, 60_000 - (Date.now() % 60_000) + 50)
+      daytimeTimerId = window.setTimeout(() => {
+        daytimeTimerId = null
+        if (!isActive || document.hidden) return
+        syncClockState()
+        startAnimation()
+      }, delayMs)
+    }
+
     const drawFrame = (timestamp: number) => {
-      if (!isActive) return
+      rafId = null
+      if (!isActive || document.hidden) return
 
       syncClockState()
 
+      if (currentPalette.starOpacity <= 0.01) {
+        drawStarField(starContext, width, height, starField, 0, timestamp)
+        scheduleDaytimeCheck()
+        return
+      }
       drawStarField(starContext, width, height, starField, currentPalette.starOpacity, timestamp)
-      rafId = window.requestAnimationFrame(drawFrame)
+      scheduleNextFrame()
     }
 
     const startAnimation = () => {
-      if (rafId !== null) return
+      if (!isActive || document.hidden) return
+      if (currentPalette.starOpacity <= 0.01) {
+        drawStarField(starContext, width, height, starField, 0, 0)
+        if (frameTimerId !== null) {
+          window.clearTimeout(frameTimerId)
+          frameTimerId = null
+        }
+        scheduleDaytimeCheck()
+        return
+      }
+      if (daytimeTimerId !== null) {
+        window.clearTimeout(daytimeTimerId)
+        daytimeTimerId = null
+      }
+      if (rafId !== null || frameTimerId !== null) return
       rafId = window.requestAnimationFrame(drawFrame)
     }
 
     const stopAnimation = () => {
-      if (rafId === null) return
-      window.cancelAnimationFrame(rafId)
-      rafId = null
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId)
+        rafId = null
+      }
+      if (frameTimerId !== null) {
+        window.clearTimeout(frameTimerId)
+        frameTimerId = null
+      }
+      if (daytimeTimerId !== null) {
+        window.clearTimeout(daytimeTimerId)
+        daytimeTimerId = null
+      }
     }
 
     const handleVisibilityChange = () => {

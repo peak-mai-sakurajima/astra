@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { Readable } from 'node:stream'
 import { URL } from 'node:url'
 import { Ytdl, chooseFormat } from '@distube/ytdl-core'
+import { buildChromeUserAgent } from '../../shared/sidra/musicService.ts'
 import type {
   YouTubeMusicAccountInfo,
   YouTubeMusicAuthResult,
@@ -530,6 +531,97 @@ export function extractCleanVideoId(raw: string): string | null {
   return s.length > 0 ? s : null
 }
 
+const YTM_AUTH_POPUP_HOSTS = new Set([
+  'accounts.google.com',
+  'accounts.youtube.com',
+  'music.youtube.com',
+  'www.youtube.com',
+  'youtube.com',
+  'consent.google.com',
+  'consent.youtube.com',
+  'myaccount.google.com',
+  'gds.google.com'
+])
+
+export const YTM_SIGN_IN_WINDOW_TITLE = 'Sign in to YouTube Music'
+export const YTM_GOOGLE_BLOCKED_ERROR =
+  'Google blocked sign-in in this embedded window. Click "Use Cookie / SAPISID" below to paste your music.youtube.com cookie header or SAPISID instead.'
+export const YTM_LOGIN_CLOSED_ERROR =
+  'Sign-in window closed before authentication finished. If Google blocked embedded sign-in, click "Use Cookie / SAPISID" to connect instead.'
+
+const GOOGLE_AUTH_HOSTS = new Set([
+  'accounts.google.com',
+  'accounts.youtube.com'
+])
+
+export function isGoogleBlockedSignInUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url)
+    if (parsed.protocol !== 'https:' || !GOOGLE_AUTH_HOSTS.has(parsed.hostname)) {
+      return false
+    }
+    const path = parsed.pathname.toLowerCase()
+    if (path.includes('/signin/rejected')) {
+      return true
+    }
+    const errorParam = (parsed.searchParams.get('error') || '').toLowerCase()
+    return errorParam === 'disallowed_useragent'
+  } catch {
+    return false
+  }
+}
+
+export function isGoogleBlockedSignInText(text: string): boolean {
+  if (!text) return false
+  return /this browser or app may not be secure|try using a different browser|use a different browser|disallowed_useragent/i.test(text)
+}
+
+export function isAllowedYouTubeAuthPopupUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url)
+    return parsed.protocol === 'https:' && YTM_AUTH_POPUP_HOSTS.has(parsed.hostname)
+  } catch {
+    return false
+  }
+}
+
+export function extractYouTubeAuthCookiesFromList(
+  cookies: ReadonlyArray<{ name?: string; value?: string }>
+): { cookieHeader: string; sapisid: string } | null {
+  const merged = new Map<string, string>()
+  for (const c of cookies) {
+    if (c.name && c.value) {
+      merged.set(c.name, c.value)
+    }
+  }
+  const hasSessionCookie =
+    merged.has('SID') ||
+    merged.has('__Secure-3PSID') ||
+    merged.has('__Secure-1PSID') ||
+    merged.has('HSID') ||
+    merged.has('SSID') ||
+    merged.has('LOGIN_INFO')
+  const sapisid =
+    merged.get('SAPISID') ||
+    merged.get('__Secure-3PAPISID') ||
+    merged.get('__Secure-1PAPISID')
+  if (!hasSessionCookie || !sapisid) {
+    return null
+  }
+  const cookieHeader = Array.from(merged.entries())
+    .map(([name, value]) => `${name}=${value}`)
+    .join('; ')
+  return { cookieHeader, sapisid }
+}
+
+function safeDecodeCookieValue(raw: string): string {
+  try {
+    return decodeURIComponent(raw)
+  } catch {
+    return raw
+  }
+}
+
 export class YouTubeMusicService {
   public connected = false
   public sapisid: string | null = null
@@ -541,6 +633,8 @@ export class YouTubeMusicService {
   public accountInfo: YouTubeMusicAccountInfo | null = null
 
   private rateLimitUntilMs = 0
+  private activeLoginWindow: import('electron').BrowserWindow | null = null
+  private activeLoginPromise: Promise<YouTubeMusicAuthResult> | null = null
   private chipCache = new Map<string, { storedAt: number; response: YouTubeMusicFeedResponse }>()
   private cachedFeedSnapshot: YouTubeMusicFeedSyncSnapshot | null = null
   private inFlightSync: Promise<YouTubeMusicFeedSyncSnapshot> | null = null
@@ -743,8 +837,8 @@ export class YouTubeMusicService {
     }
 
     this.cookieHeader = cookieStr.trim()
-    const sapisidMatch = cookieStr.match(/(?:^|;\s*)(?:SAPISID|__Secure-3PAPISID)=([^;]+)/i)
-    const sapisid = sapisidMatch ? decodeURIComponent(sapisidMatch[1]) : null
+    const sapisidMatch = cookieStr.match(/(?:^|;\s*)(?:SAPISID|__Secure-3PAPISID|__Secure-1PAPISID)=([^;]+)/i)
+    const sapisid = sapisidMatch ? safeDecodeCookieValue(sapisidMatch[1]) : null
 
     if (sapisid) {
       return this.authenticateWithSessionCookie(sapisid)
@@ -774,6 +868,318 @@ export class YouTubeMusicService {
     }
     this.connected = true
     return true
+  }
+
+  public async openInteractiveLoginWindow(
+    parentWindow?: import('electron').BrowserWindow | null,
+    electronOverride?: typeof import('electron')
+  ): Promise<YouTubeMusicAuthResult> {
+    if (this.activeLoginPromise) {
+      if (this.activeLoginWindow && !this.activeLoginWindow.isDestroyed()) {
+        if (this.activeLoginWindow.isMinimized()) this.activeLoginWindow.restore()
+        this.activeLoginWindow.show()
+        this.activeLoginWindow.focus()
+      }
+      return this.activeLoginPromise
+    }
+
+    let electronModule: typeof import('electron') | null = electronOverride ?? null
+    if (!electronModule) {
+      try {
+        electronModule = await import('electron')
+      } catch {
+        return {
+          authenticated: false,
+          sapisid: this.sapisid,
+          oauthToken: this.oauthToken,
+          error: 'Electron environment required for interactive sign-in window.'
+        }
+      }
+    }
+
+    const { BrowserWindow, session, shell } = electronModule
+    if (!BrowserWindow) {
+      return {
+        authenticated: false,
+        sapisid: this.sapisid,
+        oauthToken: this.oauthToken,
+        error: 'BrowserWindow is not available.'
+      }
+    }
+
+    const loginUa = buildChromeUserAgent(process.platform, process.versions.chrome || '131')
+
+    const extractAuthCookieHeader = async (
+      authSession: Electron.Session
+    ): Promise<{ cookieHeader: string; sapisid: string } | null> => {
+      // Read cookies scoped specifically to music.youtube.com so a partial
+      // accounts.google.com sign-in never produces a false-positive session.
+      const ytMusicCookies = await authSession.cookies.get({ url: 'https://music.youtube.com/' })
+      return extractYouTubeAuthCookiesFromList(ytMusicCookies)
+    }
+
+    const loginPromise = new Promise<YouTubeMusicAuthResult>((resolve) => {
+      const authSession = session.fromPartition('persist:youtube_music_auth')
+      authSession.setUserAgent(loginUa)
+      const authWindow = new BrowserWindow({
+        width: 1020,
+        height: 740,
+        parent: parentWindow || undefined,
+        title: YTM_SIGN_IN_WINDOW_TITLE,
+        autoHideMenuBar: true,
+        backgroundColor: '#0f0f12',
+        webPreferences: {
+          partition: 'persist:youtube_music_auth',
+          nodeIntegration: false,
+          contextIsolation: true,
+          sandbox: true
+        }
+      })
+      this.activeLoginWindow = authWindow
+
+      authWindow.on('page-title-updated', (event) => {
+        event.preventDefault()
+        if (!authWindow.isDestroyed()) {
+          authWindow.setTitle(YTM_SIGN_IN_WINDOW_TITLE)
+        }
+      })
+
+      let resolved = false
+      let checking = false
+      let pollTimer: ReturnType<typeof setInterval> | null = null
+      const childPopups = new Set<import('electron').BrowserWindow>()
+
+      const closeChildPopups = (): void => {
+        for (const popup of childPopups) {
+          try {
+            if (!popup.isDestroyed()) popup.close()
+          } catch {}
+        }
+        childPopups.clear()
+      }
+
+      const finish = (result: YouTubeMusicAuthResult): void => {
+        if (resolved) return
+        resolved = true
+        if (pollTimer) {
+          clearInterval(pollTimer)
+          pollTimer = null
+        }
+        closeChildPopups()
+        if (this.activeLoginWindow === authWindow) {
+          this.activeLoginWindow = null
+        }
+        resolve(result)
+      }
+
+      authWindow.webContents.on('will-navigate', (event, url) => {
+        try {
+          const parsed = new URL(url)
+          if (parsed.protocol !== 'https:') {
+            event.preventDefault()
+          }
+        } catch {
+          event.preventDefault()
+        }
+      })
+
+      authWindow.webContents.on('did-create-window', (childWindow) => {
+        childPopups.add(childWindow)
+        childWindow.setTitle(YTM_SIGN_IN_WINDOW_TITLE)
+        childWindow.on('page-title-updated', (event) => {
+          event.preventDefault()
+          if (!childWindow.isDestroyed()) {
+            childWindow.setTitle(YTM_SIGN_IN_WINDOW_TITLE)
+          }
+        })
+        childWindow.on('closed', () => {
+          childPopups.delete(childWindow)
+        })
+        childWindow.webContents.on('will-navigate', (event, url) => {
+          try {
+            const parsed = new URL(url)
+            if (parsed.protocol !== 'https:') {
+              event.preventDefault()
+            }
+          } catch {
+            event.preventDefault()
+          }
+        })
+        const checkChildBlocked = (inspectBody: boolean) => {
+          void checkWindowGoogleBlocked(childWindow, inspectBody)
+        }
+        childWindow.webContents.on('did-navigate', () => checkChildBlocked(false))
+        childWindow.webContents.on('did-navigate-in-page', () => checkChildBlocked(true))
+        childWindow.webContents.on('did-finish-load', () => checkChildBlocked(true))
+      })
+
+      authWindow.webContents.on('will-prevent-unload', (event) => {
+        event.preventDefault()
+      })
+
+      authWindow.webContents.setWindowOpenHandler(({ url }) => {
+        if (isAllowedYouTubeAuthPopupUrl(url)) {
+          return {
+            action: 'allow',
+            overrideBrowserWindowOptions: {
+              width: 560,
+              height: 680,
+              title: YTM_SIGN_IN_WINDOW_TITLE,
+              autoHideMenuBar: true,
+              backgroundColor: '#0f0f12',
+              webPreferences: {
+                partition: 'persist:youtube_music_auth',
+                nodeIntegration: false,
+                contextIsolation: true,
+                sandbox: true
+              }
+            }
+          }
+        }
+        try {
+          const parsed = new URL(url)
+          if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+            void shell.openExternal(parsed.href)
+          }
+        } catch {
+          // Ignore malformed popup URLs
+        }
+        return { action: 'deny' }
+      })
+
+      const checkAuth = async (requireMusicOrigin: boolean) => {
+        if (resolved || checking || authWindow.isDestroyed()) return
+        checking = true
+        try {
+          if (requireMusicOrigin) {
+            const currentUrl = authWindow.webContents.getURL()
+            let onMusicOrigin = false
+            try {
+              onMusicOrigin = new URL(currentUrl).hostname === 'music.youtube.com'
+            } catch {
+              onMusicOrigin = false
+            }
+            if (!onMusicOrigin) return
+          }
+          const found = await extractAuthCookieHeader(authSession)
+          if (!found) return
+          this.authenticateWithFullCookie(found.cookieHeader)
+          // Resolve before closing so the synchronous 'closed' event cannot race with finish().
+          finish({
+            authenticated: true,
+            sapisid: this.sapisid,
+            oauthToken: this.oauthToken,
+            cookieHeader: found.cookieHeader
+          })
+          try {
+            if (!authWindow.isDestroyed()) authWindow.close()
+          } catch {}
+        } catch {
+          // Continue polling until sign-in finishes
+        } finally {
+          checking = false
+        }
+      }
+
+      const handleGoogleBlocked = () => {
+        if (resolved) return
+        finish({
+          authenticated: false,
+          sapisid: this.sapisid,
+          oauthToken: this.oauthToken,
+          error: YTM_GOOGLE_BLOCKED_ERROR
+        })
+        try {
+          if (!authWindow.isDestroyed()) authWindow.close()
+        } catch {}
+      }
+
+      const checkWindowGoogleBlocked = async (
+        targetWindow: import('electron').BrowserWindow,
+        inspectBody: boolean
+      ) => {
+        if (resolved || targetWindow.isDestroyed()) return
+        const currentUrl = targetWindow.webContents.getURL()
+        if (isGoogleBlockedSignInUrl(currentUrl)) {
+          handleGoogleBlocked()
+          return
+        }
+        if (!inspectBody) return
+        try {
+          const parsed = new URL(currentUrl)
+          if (!GOOGLE_AUTH_HOSTS.has(parsed.hostname)) return
+          const snippet = await targetWindow.webContents.executeJavaScript(
+            'String(document.body && document.body.innerText ? document.body.innerText : "").slice(0, 1600)',
+            true
+          )
+          if (typeof snippet === 'string' && isGoogleBlockedSignInText(snippet)) {
+            handleGoogleBlocked()
+          }
+        } catch {
+          // Ignore transient navigation/script errors while polling sign-in.
+        }
+      }
+
+      pollTimer = setInterval(() => {
+        void checkAuth(true)
+      }, 1200)
+
+      authWindow.webContents.on('did-finish-load', () => {
+        void checkAuth(true)
+        void checkWindowGoogleBlocked(authWindow, true)
+      })
+      authWindow.webContents.on('did-navigate', () => {
+        void checkAuth(true)
+        void checkWindowGoogleBlocked(authWindow, false)
+      })
+      authWindow.webContents.on('did-navigate-in-page', () => {
+        void checkAuth(true)
+        void checkWindowGoogleBlocked(authWindow, true)
+      })
+
+      authWindow.on('closed', async () => {
+        if (pollTimer) {
+          clearInterval(pollTimer)
+          pollTimer = null
+        }
+        if (this.activeLoginWindow === authWindow) {
+          this.activeLoginWindow = null
+        }
+        if (!resolved) {
+          try {
+            const found = await extractAuthCookieHeader(authSession)
+            if (found) {
+              this.authenticateWithFullCookie(found.cookieHeader)
+              finish({
+                authenticated: true,
+                sapisid: this.sapisid,
+                oauthToken: this.oauthToken,
+                cookieHeader: found.cookieHeader
+              })
+              return
+            }
+          } catch {}
+          finish({
+            authenticated: this.connected,
+            sapisid: this.sapisid,
+            oauthToken: this.oauthToken,
+            error: this.connected ? undefined : YTM_LOGIN_CLOSED_ERROR
+          })
+        }
+      })
+
+      const loginUrl = 'https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fmusic.youtube.com%2F'
+      void authWindow.loadURL(loginUrl, { userAgent: loginUa })
+    })
+
+    this.activeLoginPromise = loginPromise
+    try {
+      return await loginPromise
+    } finally {
+      if (this.activeLoginPromise === loginPromise) {
+        this.activeLoginPromise = null
+      }
+    }
   }
 
   public generateSapisidHash(sapisid: string, origin = 'https://music.youtube.com'): string {

@@ -112,16 +112,24 @@ const WaveformBackground: FC<{ isPlaying: boolean }> = ({ isPlaying }) => {
       scheduleIfPlaying()
     }
 
-    const render = () => {
+    let lastWaveDrawMs = 0
+    const WAVE_FRAME_INTERVAL_MS = 30
+
+    const render = (timestamp: number) => {
       animFrameRef.current = null
       if (!running) return
       try {
         const { width, height } = sizeRef.current
         if (isPlaying && width > 0 && height > 0 && document.visibilityState === 'visible') {
-          phaseRef.current += 0.03
-          drawFrame()
+          if (lastWaveDrawMs === 0 || timestamp - lastWaveDrawMs >= WAVE_FRAME_INTERVAL_MS) {
+            const dt = lastWaveDrawMs === 0 ? 16 : Math.min(100, timestamp - lastWaveDrawMs)
+            lastWaveDrawMs = timestamp
+            phaseRef.current += dt * 0.0018
+            drawFrame()
+          }
           animFrameRef.current = requestAnimationFrame(render)
         } else {
+          lastWaveDrawMs = 0
           drawFrame()
         }
       } catch {

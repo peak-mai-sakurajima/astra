@@ -82,3 +82,125 @@ test('mini scopes share the feed and mono waveform demand captures only the left
   internals.visualizerConsumerDemand.set('waveform', { waveform: true })
   assert.deepEqual(internals.getNativeVisualizerTapDemand(), { oscilloscope: true, spectrum: false, vectorscope: false, vumeter: false })
 })
+
+test('standard visualizer streaming disables on pause and idle AudioContext suspends safely', () => {
+  const engine = new AudioEngine()
+  const posted: Array<{ type: string; enabled: boolean }> = []
+  let suspendCalls = 0
+  const internals = engine as unknown as {
+    playbackOutputMode: 'standard'
+    _playbackState: 'playing' | 'paused' | 'stopped'
+    workletNode: { port: { postMessage: (msg: { type: string; enabled: boolean }) => void } }
+    visualizerConsumerDemand: Map<string, Record<string, boolean>>
+    context: { state: 'running' | 'suspended'; suspend: () => Promise<void> }
+    syncStandardVisualizerStreaming: () => void
+    suspendContextIfIdle: () => void
+  }
+  internals.playbackOutputMode = 'standard'
+  internals.visualizerConsumerDemand.set('dock', { spectrum: true })
+  internals.workletNode = { port: { postMessage: (msg) => posted.push(msg) } }
+  internals.context = {
+    state: 'running',
+    suspend: async () => {
+      suspendCalls += 1
+      internals.context.state = 'suspended'
+    },
+  }
+
+  internals._playbackState = 'playing'
+  internals.syncStandardVisualizerStreaming()
+  internals.suspendContextIfIdle()
+  assert.equal(posted.at(-1)?.enabled, true)
+  assert.equal(suspendCalls, 0)
+
+  internals._playbackState = 'paused'
+  internals.syncStandardVisualizerStreaming()
+  internals.suspendContextIfIdle()
+  assert.equal(posted.at(-1)?.enabled, false)
+  assert.equal(suspendCalls, 1)
+})
+
+test('AudioContext suspend guards protect speaker tests, calibration, stopTestToneSource(false), and in-flight suspend races', async () => {
+  const engine = new AudioEngine()
+  let suspendCalls = 0
+  let resumeCalls = 0
+  let resolveSuspend: (() => void) | null = null
+  const internals = engine as unknown as {
+    _playbackState: 'playing' | 'paused' | 'stopped'
+    activeSpeakerTestSource: object | null
+    calibrationActive: boolean
+    context: {
+      state: 'running' | 'suspended'
+      suspend: () => Promise<void>
+      resume: () => Promise<void>
+    }
+    canSuspendContext: () => boolean
+    suspendContextIfIdle: () => void
+    resumeContextIfSuspended: () => void
+    ensureContextRunning: () => Promise<void>
+    stopTestToneSource: (suspendIfIdle?: boolean) => void
+    clearSpeakerTestTone: (stopSource: boolean) => void
+    restoreProgramDuckGain: () => void
+    rebuildHardwareOutputRouting: () => void
+  }
+  internals._playbackState = 'stopped'
+  internals.restoreProgramDuckGain = () => undefined
+  internals.rebuildHardwareOutputRouting = () => undefined
+  internals.context = {
+    state: 'running',
+    suspend: () => new Promise<void>((resolve) => {
+      suspendCalls += 1
+      resolveSuspend = () => {
+        internals.context.state = 'suspended'
+        resolve()
+      }
+    }),
+    resume: async () => {
+      resumeCalls += 1
+      internals.context.state = 'running'
+    },
+  }
+
+  // stopTestToneSource(false) must not re-suspend when called during test-tone startup.
+  internals.stopTestToneSource(false)
+  assert.equal(suspendCalls, 0)
+
+  // Active speaker test tone and calibration block idle suspend.
+  internals.activeSpeakerTestSource = {}
+  assert.equal(internals.canSuspendContext(), false)
+  internals.suspendContextIfIdle()
+  assert.equal(suspendCalls, 0)
+
+  internals.activeSpeakerTestSource = null
+  internals.calibrationActive = true
+  assert.equal(internals.canSuspendContext(), false)
+  internals.suspendContextIfIdle()
+  assert.equal(suspendCalls, 0)
+
+  // In-flight suspend race: resume while context.state is still 'running' must undo suspend on settle.
+  internals.calibrationActive = false
+  internals.suspendContextIfIdle()
+  assert.equal(suspendCalls, 1)
+  assert.equal(internals.context.state, 'running')
+  internals.resumeContextIfSuspended()
+  resolveSuspend!()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.equal(resumeCalls, 1)
+  assert.equal(internals.context.state, 'running')
+
+  // ensureContextRunning waits for in-flight suspend and resumes cleanly.
+  internals.suspendContextIfIdle()
+  assert.equal(suspendCalls, 2)
+  const ensurePromise = internals.ensureContextRunning()
+  resolveSuspend!()
+  await ensurePromise
+  assert.equal(resumeCalls, 2)
+  assert.equal(internals.context.state, 'running')
+
+  // clearSpeakerTestTone suspends once idle.
+  internals.clearSpeakerTestTone(false)
+  assert.equal(suspendCalls, 3)
+  resolveSuspend!()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.equal(internals.context.state, 'suspended')
+})

@@ -420,4 +420,58 @@ export declare function retickFromPlaybackClock(engine: AnimationEngineInstance,
  * @param retick - Runs after the re-measurement, on the frame.
  */
 export declare function scheduleLyricPositionUpdate(engine: AnimationEngineInstance, isViewRendering: () => boolean, retick: () => void): void;
+export interface ParsedDropShadowLayer {
+    ox: string;
+    oy: string;
+    blur: string;
+    color: string;
+    isZero: boolean;
+    css: string;
+}
+export interface ParsedDropShadowGlow {
+    radius: string;
+    color: string;
+    css: string;
+    isZero: boolean;
+    layers: ParsedDropShadowLayer[];
+}
+export declare function parseDropShadowGlow(filterValue: string | undefined, fallbackRadius: string | undefined, fallbackColor: string): ParsedDropShadowGlow | null;
+export interface BaseGlowLayer {
+    textShadow: string;
+    fromOpacity: number;
+    toOpacity: number;
+}
+export declare function resolveBaseGlowLayer(config: {
+    highlight: {
+        glowFrom: string;
+        glowTo: string;
+        imageGlowFrom?: string;
+        imageGlowTo?: string;
+    };
+}): BaseGlowLayer | null;
+export declare function planLetterClipSweep(swipe: {
+    easing: string;
+    startFrom: number;
+    startTo: number;
+    endFrom: number;
+    endTo: number;
+}, letterCount: number, swipeDurationMs: number, rtl: boolean): Array<{
+    keyframes: Array<{
+        offset: number;
+        clipPath: string;
+    }>;
+    delayMs: number;
+    durationMs: number;
+    easing: string;
+}>;
+export declare function activeBaseTextShadowKeyframes(config: {
+    highlight: {
+        glowFrom: string;
+        glowTo: string;
+        imageGlowFrom?: string;
+        imageGlowTo?: string;
+    };
+}): Array<{
+    textShadow: string;
+}> | null;
 export {};

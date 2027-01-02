@@ -19,8 +19,9 @@ import AstraActivityIndicator from '../activity/AstraActivityIndicator'
 import AstraLogo from '../icons/AstraLogo'
 
 const ASTRA_SUPPORT_URL = 'https://ko-fi.com/boof2015'
-const FPS_SAMPLE_INTERVAL_MS = 2000
+const FPS_SAMPLE_INTERVAL_MS = 5000
 const FPS_SAMPLE_WINDOW_MS = 200
+const TITLE_BAR_VISIBLE_SAMPLE_INTERVAL_MS = Math.max(TITLE_BAR_MEMORY_SAMPLE_INTERVAL_MS, 3000)
 const ANALYZER_RAIL_COLLAPSE_QUERY = '(max-width: 1040px)'
 
 function formatMemoryMb(memoryMb: number | null, options: { zeroAsZeroMb?: boolean } = {}): string {
@@ -168,19 +169,28 @@ export default function TitleBar() {
     let isMounted = true
 
     const loadPerformanceSample = async () => {
+      if (document.visibilityState === 'hidden') return
       const nextSample = await captureTitleBarPerformanceSample()
       if (!isMounted) return
       setPerformanceSample(nextSample)
     }
 
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        void loadPerformanceSample()
+      }
+    }
+
     void loadPerformanceSample()
     const intervalId = window.setInterval(() => {
       void loadPerformanceSample()
-    }, TITLE_BAR_MEMORY_SAMPLE_INTERVAL_MS)
+    }, TITLE_BAR_VISIBLE_SAMPLE_INTERVAL_MS)
+    document.addEventListener('visibilitychange', onVisibilityChange)
 
     return () => {
       isMounted = false
       window.clearInterval(intervalId)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
     }
   }, [])
 
@@ -373,10 +383,10 @@ export default function TitleBar() {
       <div className="titlebar-spacer" />
 
       <div className="titlebar-right">
-        {/* §18 — Parallax presence pill. Mounted unconditionally; renders null when neither host
+        {/* §18 - Parallax presence pill. Mounted unconditionally; renders null when neither host
             nor sink mode is active. Sibling to the API/PWA pills per share §18.1. */}
         <ParallaxPresencePill />
-        {/* Library-sync events (conflicts, completions) — same presence-pill language. */}
+        {/* Library-sync events (conflicts, completions) - same presence-pill language. */}
         <PhoneSyncPresencePill />
         {apiIndicatorLabel && (
           <span className="titlebar-api-pill" title={apiIndicatorTitle}>

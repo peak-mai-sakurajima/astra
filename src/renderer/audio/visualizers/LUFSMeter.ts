@@ -7,7 +7,11 @@ import {
 import type { LUFSMeterMode, LUFSMeterReadout } from '../../../types/lufsmeter'
 import { MeterRenderCache } from './meterRenderCache'
 import { getCanvasBackingPixelRatio } from '../../utils/canvasSizing'
-import { defaultVisualizerSessionSource, type VisualizerSessionSource } from './dataSource'
+import {
+  defaultVisualizerSessionSource,
+  shouldAnimateVisualizerSession,
+  type VisualizerSessionSource,
+} from './dataSource'
 import { FrameScheduler } from './frameScheduler'
 import { VisualizerFrameLoop } from './visualizerFrameLoop'
 
@@ -127,6 +131,7 @@ export class LUFSMeter {
   private pushScratchL = new Float32Array(0)
   private pushScratchR = new Float32Array(0)
   private unsubscribeSessionChange: (() => void) | null = null
+  private unsubscribeAnimationChange: (() => void) | null = null
 
   constructor(canvas: HTMLCanvasElement, options: LUFSMeterOptions = {}) {
     this.canvas = canvas
@@ -141,7 +146,7 @@ export class LUFSMeter {
     this.nativeAnalyzer = nativeAnalyzer === undefined ? nativeLUFSMeter : nativeAnalyzer
     this.frameLoop = new VisualizerFrameLoop({
       frameScheduler,
-      shouldRun: () => this.dataSource.isPlaying(),
+      shouldRun: () => shouldAnimateVisualizerSession(this.dataSource),
       onFrame: this.drawFrame,
     })
 
@@ -153,9 +158,16 @@ export class LUFSMeter {
     if (this.unsubscribeSessionChange) {
       this.unsubscribeSessionChange()
     }
+    if (this.unsubscribeAnimationChange) {
+      this.unsubscribeAnimationChange()
+      this.unsubscribeAnimationChange = null
+    }
     this.unsubscribeSessionChange = this.dataSource.subscribeToSessionChanges(() => {
       this.resetMeters()
     })
+    this.unsubscribeAnimationChange = this.dataSource.subscribeToAnimationChanges?.(() => {
+      this.frameLoop.invalidate()
+    }) ?? null
   }
 
   private resetMeters(): void {
@@ -527,6 +539,10 @@ export class LUFSMeter {
     if (this.unsubscribeSessionChange) {
       this.unsubscribeSessionChange()
       this.unsubscribeSessionChange = null
+    }
+    if (this.unsubscribeAnimationChange) {
+      this.unsubscribeAnimationChange()
+      this.unsubscribeAnimationChange = null
     }
     if (this.isNativeAnalyzerReady()) {
       this.nativeAnalyzer?.reset()

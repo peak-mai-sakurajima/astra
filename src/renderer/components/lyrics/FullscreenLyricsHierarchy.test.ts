@@ -223,3 +223,136 @@ test('Line by line lyrics do not synthesize word by word animations', () => {
   assert.equal(braccatoLines[1]?.parts, undefined, 'Line by line lyrics must not have parts')
 })
 
+test('Richsync polish and performance invariants: no highlight-only letter offset and no opaque queue blur', () => {
+  const css = fs.readFileSync(globalsCssPath, 'utf8')
+  assert.ok(
+    !css.includes('.blyrics-word-highlight[data-word-state="active"] .blyrics--letter'),
+    'Highlight-only letter offset causes double-vision against base layer'
+  )
+  const queueBlock = css.match(/\.sorona-pane-queue\s*\{[^}]*\}/)
+  assert.ok(queueBlock, 'Expected .sorona-pane-queue block in globals.css')
+  assert.ok(
+    !queueBlock[0].includes('backdrop-filter'),
+    'Opaque .sorona-pane-queue must not waste GPU compositing on backdrop-filter'
+  )
+  assert.ok(
+    css.includes(':not([data-lyrics-animation="minimal"]):not([data-lyrics-motion="static"])'),
+    'Line-by-line glow must respect minimal and static lyrics modes'
+  )
+  const enginePath = path.resolve(__dirname, '../../vendor/braccato/core/engine.js')
+  const engineCode = fs.readFileSync(enginePath, 'utf8')
+  assert.ok(
+    engineCode.includes('activeBaseTextShadowKeyframes'),
+    'Non-image richsync glow must render via unmasked base-word text-shadow to avoid box clipping'
+  )
+  assert.ok(
+    engineCode.includes('parseDropShadowGlow'),
+    'Non-image richsync glow must honor custom drop-shadow theme overrides and skip zero-radius animations'
+  )
+})
+
+test('activeBaseTextShadowKeyframes handles calc(), zero calc, color-first, multi-layer, and non-drop-shadow filters', async () => {
+  const { activeBaseTextShadowKeyframes, parseDropShadowGlow } = await import('../../vendor/braccato/core/engine.js')
+  const makeConfig = (glowFrom: string, glowTo: string, imageGlowFrom = '0.8rem', imageGlowTo = '0px') => ({
+    highlight: { glowFrom, glowTo, imageGlowFrom, imageGlowTo }
+  })
+
+  // Chromium returns unresolved calc(0.8rem * 1) for --blyrics-highlight-glow-radius-from in all animated modes.
+  const classicFrames = activeBaseTextShadowKeyframes(
+    makeConfig('drop-shadow(0 0 calc(0.8rem * 1) var(--blyrics-glow-color))', 'drop-shadow(0 0 0px var(--blyrics-glow-color))')
+  )
+  assert.deepEqual(classicFrames, [
+    { textShadow: '0 0 calc(0.8rem * 1) var(--blyrics-glow-color)' },
+    { textShadow: '0 0 0px var(--blyrics-glow-color)' }
+  ])
+
+  // Minimal / static modes resolve to calc(0px * 1) -> must skip WAAPI animation completely.
+  assert.equal(
+    activeBaseTextShadowKeyframes(
+      makeConfig('drop-shadow(0 0 calc(0px * 1) var(--blyrics-glow-color))', 'drop-shadow(0 0 0px var(--blyrics-glow-color))')
+    ),
+    null
+  )
+  assert.equal(activeBaseTextShadowKeyframes(makeConfig('none', 'none')), null)
+
+  // Color-first custom theme syntax.
+  const colorFirst = activeBaseTextShadowKeyframes(
+    makeConfig('drop-shadow(rgba(255, 100, 100, 0.7) 0 0 12px)', 'none')
+  )
+  assert.deepEqual(colorFirst, [
+    { textShadow: '0 0 12px rgba(255, 100, 100, 0.7)' },
+    { textShadow: '0 0 0px transparent' }
+  ])
+
+  // calc() + color-mix() custom theme syntax.
+  const calcMix = parseDropShadowGlow(
+    'drop-shadow(0 0 calc(var(--r) * 1.2) color-mix(in srgb, red 50%, transparent))',
+    '0.8rem',
+    'var(--blyrics-glow-color)'
+  )
+  assert.equal(calcMix?.css, '0 0 calc(var(--r) * 1.2) color-mix(in srgb, red 50%, transparent)')
+  assert.equal(calcMix?.isZero, false)
+
+  // Multiple drop-shadow layers stay valid comma-separated text-shadow.
+  const multi = activeBaseTextShadowKeyframes(
+    makeConfig('drop-shadow(0 0 8px red) drop-shadow(0 2px 16px blue)', 'none')
+  )
+  assert.deepEqual(multi, [
+    { textShadow: '0 0 8px red, 0 2px 16px blue' },
+    { textShadow: '0 0 0px transparent' }
+  ])
+
+  // Custom CSS var() radius and var() color.
+  const varPair = activeBaseTextShadowKeyframes(
+    makeConfig('drop-shadow(0 0 var(--my-r) var(--my-c))', 'drop-shadow(0 0 0px var(--my-c))')
+  )
+  assert.deepEqual(varPair, [
+    { textShadow: '0 0 var(--my-r) var(--my-c)' },
+    { textShadow: '0 0 0px var(--my-c)' }
+  ])
+
+  // Non-drop-shadow filters must not fabricate a fake white glow.
+  assert.equal(activeBaseTextShadowKeyframes(makeConfig('brightness(1.2)', 'none')), null)
+})
+
+test('resolveBaseGlowLayer handles fade-out, fade-in, resting glow, and zero-radius modes', async () => {
+  const { resolveBaseGlowLayer, planLetterClipSweep } = await import('../../vendor/braccato/core/engine.js')
+  const makeConfig = (glowFrom: string, glowTo: string, imageGlowFrom = '0.8rem', imageGlowTo = '0px') => ({
+    highlight: { glowFrom, glowTo, imageGlowFrom, imageGlowTo }
+  })
+
+  // Fade-out (standard richsync glow).
+  assert.deepEqual(
+    resolveBaseGlowLayer(makeConfig('drop-shadow(0 0 12px red)', 'none')),
+    { textShadow: '0 0 12px red', fromOpacity: 1, toOpacity: 0 }
+  )
+
+  // Fade-in (glowFrom zero, glowTo non-zero) must use glowTo instead of 0px transparent.
+  assert.deepEqual(
+    resolveBaseGlowLayer(makeConfig('none', 'drop-shadow(0 0 14px cyan)')),
+    { textShadow: '0 0 14px cyan', fromOpacity: 0, toOpacity: 0.45 }
+  )
+
+  // Non-zero resting glow.
+  assert.deepEqual(
+    resolveBaseGlowLayer(makeConfig('drop-shadow(0 0 12px red)', 'drop-shadow(0 0 4px red)')),
+    { textShadow: '0 0 12px red', fromOpacity: 1, toOpacity: 0.45 }
+  )
+
+  // Minimal / static zero-radius glow skips animation.
+  assert.equal(resolveBaseGlowLayer(makeConfig('drop-shadow(0 0 calc(0px * 1) white)', 'none')), null)
+
+  // planLetterClipSweep covers LTR, RTL, and non-linear easing.
+  const ltr = planLetterClipSweep({ easing: 'linear', startFrom: -0.1, startTo: 1, endFrom: 0, endTo: 1.1 }, 2, 400, false)
+  assert.equal(ltr.length, 2)
+  assert.equal(ltr[0].keyframes[0].clipPath, 'inset(-25% 100% -25% 0%)')
+  assert.equal(ltr[0].keyframes[1].clipPath, 'inset(-25% 0% -25% 0%)')
+
+  const rtl = planLetterClipSweep({ easing: 'ease-in-out', startFrom: -0.1, startTo: 1, endFrom: 0, endTo: 1.1 }, 2, 400, true)
+  assert.equal(rtl.length, 2)
+  assert.equal(rtl[0].delayMs, 0)
+  assert.equal(rtl[0].durationMs, 400)
+  assert.equal(rtl[0].keyframes[0].clipPath, 'inset(-25% 0% -25% 100%)')
+  assert.equal(rtl[0].keyframes.at(-1)?.clipPath, 'inset(-25% 0% -25% 0%)')
+})
+

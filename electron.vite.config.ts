@@ -16,7 +16,15 @@ export default defineConfig({
     plugins: [externalizeDepsPlugin()]
   },
   preload: {
-    plugins: [externalizeDepsPlugin()]
+    plugins: [externalizeDepsPlugin()],
+    build: {
+      rollupOptions: {
+        input: {
+          index: path.resolve(__dirname, 'src/preload/index.ts'),
+          sidraPreload: path.resolve(__dirname, 'src/preload/sidraPreload.ts')
+        }
+      }
+    }
   },
   renderer: {
     plugins: [

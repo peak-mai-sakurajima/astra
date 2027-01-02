@@ -94,4 +94,5 @@ export const BIT_PERFECT_WARNING_DISMISSED_STORAGE_KEY = 'astra-bitperfect-warni
 export const APPLE_MUSIC_MUT_STORAGE_KEY = 'astra-apple-music-mut-v1'
 export const APPLE_MUSIC_DEV_TOKEN_STORAGE_KEY = 'astra-apple-music-dev-token-v1'
 export const YOUTUBE_MUSIC_AUTH_STORAGE_KEY = 'astra-youtube-music-auth-v1'
+export const GLIDE_CURSOR_STORAGE_KEY = 'astra-glide-cursor-prefs-v1'
 

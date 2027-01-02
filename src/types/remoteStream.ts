@@ -27,6 +27,7 @@ export interface YouTubeMusicAuthResult {
   authenticated: boolean
   sapisid?: string | null
   oauthToken?: string | null
+  cookieHeader?: string | null
   error?: string
 }
 

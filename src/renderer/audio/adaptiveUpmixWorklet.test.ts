@@ -89,3 +89,87 @@ test('Adaptive worklet initializes roles, renders interleaved WASM, and applies 
   processor.port.onmessage!({ data: { type: 'reset' } })
   assert.equal(resetCount, 1)
 })
+
+test('Adaptive worklet bypasses WASM after silence tail drains and resumes on audio', async () => {
+  const memory = new WebAssembly.Memory({ initial: 2 })
+  const rolesPointer = 256
+  const inputPointer = 1024
+  const outputPointer = 4096
+  let processCalls = 0
+  let resetCalls = 0
+  const wasmExports = {
+    memory,
+    _initialize: () => undefined,
+    adaptive_roles_ptr: () => rolesPointer,
+    adaptive_input_ptr: () => inputPointer,
+    adaptive_output_ptr: () => outputPointer,
+    adaptive_init: () => 128,
+    adaptive_fft_size: () => 256,
+    adaptive_reset: () => { resetCalls += 1 },
+    adaptive_process: (frames: number) => {
+      processCalls += 1
+      const heap = new Float32Array(memory.buffer)
+      const inputBase = inputPointer / 4
+      const outputBase = outputPointer / 4
+      for (let frame = 0; frame < frames; frame++) {
+        const left = heap[inputBase + frame * 2]
+        const right = heap[inputBase + frame * 2 + 1]
+        heap[outputBase + frame * 2] = left
+        heap[outputBase + frame * 2 + 1] = right
+      }
+      return 1
+    },
+  }
+  class FakeAudioWorkletProcessor {
+    port = {
+      onmessage: null as ((event: { data: Record<string, unknown> }) => void) | null,
+      postMessage: () => undefined,
+    }
+  }
+  let Processor: (new (options: Record<string, unknown>) => FakeAudioWorkletProcessor) | null = null
+  const context = vm.createContext({
+    AudioWorkletProcessor: FakeAudioWorkletProcessor,
+    registerProcessor: (_name: string, implementation: new (options: Record<string, unknown>) => FakeAudioWorkletProcessor) => {
+      Processor = implementation
+    },
+    WebAssembly: { instantiate: async () => ({ instance: { exports: wasmExports } }) },
+    ArrayBuffer,
+    Float32Array,
+    Int32Array,
+    Number,
+    Math,
+    String,
+    sampleRate: 48000,
+  })
+  vm.runInContext(readFileSync(WORKLET_URL, 'utf8'), context)
+  const ProcessorClass = Processor as unknown as new (options: Record<string, unknown>) => FakeAudioWorkletProcessor & {
+    process: (inputs: Float32Array[][], outputs: Float32Array[][]) => boolean
+  }
+  const processor = new ProcessorClass({ processorOptions: { roles: ['FL', 'FR'] } })
+  processor.port.onmessage!({ data: { type: 'init', wasmBytes: new ArrayBuffer(1) } })
+  await nextTurn()
+
+  const silence = new Float32Array(128)
+  const output = [new Float32Array(128), new Float32Array(128)]
+  // Tail budget at 48 kHz with fftSize=256 is max(256, 512 + 960) = 1472 frames (12 blocks).
+  for (let i = 0; i < 15; i++) {
+    processor.process([[silence, silence]], [output])
+  }
+  assert.equal(resetCalls, 1)
+  const callsAtBypass = processCalls
+  assert.ok(callsAtBypass <= 13, `expected bypass after tail drain, got ${callsAtBypass} calls`)
+
+  for (let i = 0; i < 20; i++) {
+    output[0].fill(1)
+    output[1].fill(1)
+    processor.process([[silence, silence]], [output])
+    assert.equal(output[0].every((v) => v === 0), true)
+    assert.equal(output[1].every((v) => v === 0), true)
+  }
+  assert.equal(processCalls, callsAtBypass, 'WASM must not run while bypassed on silence')
+
+  const loud = new Float32Array(128).fill(0.5)
+  processor.process([[loud, loud]], [output])
+  assert.equal(processCalls, callsAtBypass + 1, 'WASM must resume immediately on non-silent audio')
+  assert.equal(output[0][0], 0.5)
+})

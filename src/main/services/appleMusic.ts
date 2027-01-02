@@ -1,6 +1,12 @@
 import type { BrowserWindow as BrowserWindowType } from 'electron'
 import type { AppleMusicAuthResult, AppleMusicStreamVariant } from '../../types/remoteStream'
 import { defaultYouTubeMusicService } from './youtubeMusic.ts'
+import {
+  AUTH_FRAME_HOSTS,
+  buildChromeUserAgent,
+  isAllowedNavigationUrl
+} from '../../shared/sidra/musicService.ts'
+import { buildSidraAuthFrameScript } from './sidraScripts.ts'
 
 export const APPLE_MUSIC_WEB_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
@@ -41,6 +47,8 @@ export class AppleMusicSessionManager {
 
   private developerTokenFailureAt = 0
   private developerTokenRefreshPromise: Promise<string> | null = null
+  private activeLoginWindow: BrowserWindowType | null = null
+  private activeLoginPromise: Promise<AppleMusicAuthResult> | null = null
 
   public hasFairPlayKeys(): boolean {
     return Boolean(this.fairPlayCertificate)
@@ -98,7 +106,17 @@ export class AppleMusicSessionManager {
     // 1. Check if formatted as cookie string (key=value) containing media-user-token or music-user-token
     const match = trimmed.match(/(?:^|;\s*)(?:media-user-token|music-user-token)=([^;]+)/i)
     if (match) {
-      this.mediaUserToken = decodeURIComponent(match[1].trim())
+      const rawValue = match[1].trim()
+      let decoded = rawValue
+      try {
+        decoded = decodeURIComponent(rawValue)
+      } catch {
+        decoded = rawValue
+      }
+      if (!decoded.trim()) {
+        throw new Error('MUT token cookie not found')
+      }
+      this.mediaUserToken = decoded.trim()
       return this.mediaUserToken
     }
 
@@ -198,6 +216,15 @@ export class AppleMusicSessionManager {
    * media-user-token cookie and MusicKit developer token.
    */
   public async openInteractiveLoginWindow(parentWindow?: BrowserWindowType | null): Promise<AppleMusicAuthResult> {
+    if (this.activeLoginPromise) {
+      if (this.activeLoginWindow && !this.activeLoginWindow.isDestroyed()) {
+        if (this.activeLoginWindow.isMinimized()) this.activeLoginWindow.restore()
+        this.activeLoginWindow.show()
+        this.activeLoginWindow.focus()
+      }
+      return this.activeLoginPromise
+    }
+
     let electronModule: typeof import('electron') | null = null
     try {
       electronModule = await import('electron')
@@ -210,7 +237,7 @@ export class AppleMusicSessionManager {
       }
     }
 
-    const { BrowserWindow, session } = electronModule
+    const { BrowserWindow, session, shell, webFrameMain } = electronModule
     if (!BrowserWindow) {
       return {
         authenticated: false,
@@ -220,32 +247,98 @@ export class AppleMusicSessionManager {
       }
     }
 
-    return new Promise<AppleMusicAuthResult>((resolve) => {
+    const loginUa = buildChromeUserAgent(process.platform, process.versions.chrome || '131')
+    const authFrameScript = buildSidraAuthFrameScript()
+    const safeDecode = (value: string): string => {
+      try {
+        return decodeURIComponent(value)
+      } catch {
+        return value
+      }
+    }
+
+    const loginPromise = new Promise<AppleMusicAuthResult>((resolve) => {
       const authSession = session.fromPartition('persist:apple_music_auth')
+      authSession.setUserAgent(loginUa)
       const authWindow = new BrowserWindow({
         width: 1020,
-        height: 720,
+        height: 740,
         parent: parentWindow || undefined,
         title: 'Sign in to Apple Music',
+        autoHideMenuBar: true,
+        backgroundColor: '#0f0f12',
         webPreferences: {
           partition: 'persist:apple_music_auth',
           nodeIntegration: false,
-          contextIsolation: true
+          contextIsolation: true,
+          sandbox: true,
+          plugins: true
+        }
+      })
+      this.activeLoginWindow = authWindow
+
+      let resolved = false
+      let checking = false
+      let pollTimer: ReturnType<typeof setInterval> | null = null
+
+      const finish = (result: AppleMusicAuthResult): void => {
+        if (resolved) return
+        resolved = true
+        if (pollTimer) {
+          clearInterval(pollTimer)
+          pollTimer = null
+        }
+        if (this.activeLoginWindow === authWindow) {
+          this.activeLoginWindow = null
+        }
+        resolve(result)
+      }
+
+      authWindow.webContents.on('will-navigate', (event, url) => {
+        if (!isAllowedNavigationUrl(url)) {
+          event.preventDefault()
         }
       })
 
-      let resolved = false
-      let pollTimer: ReturnType<typeof setInterval> | null = null
+      authWindow.webContents.on('will-prevent-unload', (event) => {
+        event.preventDefault()
+      })
+
+      authWindow.webContents.setWindowOpenHandler(({ url }) => {
+        try {
+          const parsed = new URL(url)
+          if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+            void shell.openExternal(parsed.href)
+          }
+        } catch {
+          // Ignore malformed popup URLs
+        }
+        return { action: 'deny' }
+      })
+
+      authWindow.webContents.on('did-frame-finish-load', (_event, isMainFrame, processId, routingId) => {
+        if (isMainFrame) return
+        try {
+          const frame = webFrameMain.fromId(processId, routingId)
+          if (!frame) return
+          const host = new URL(frame.url).hostname
+          if (!AUTH_FRAME_HOSTS.has(host)) return
+          void frame.executeJavaScript(authFrameScript).catch(() => {})
+        } catch {
+          // Ignore malformed frame URLs
+        }
+      })
 
       const checkAuth = async () => {
-        if (resolved || authWindow.isDestroyed()) return
+        if (resolved || checking || authWindow.isDestroyed()) return
+        checking = true
         try {
           const cookies = await authSession.cookies.get({ domain: 'apple.com' })
           const mutCookie = cookies.find(
             (c) => c.name.toLowerCase() === 'media-user-token' || c.name.toLowerCase() === 'music-user-token'
           )
 
-          if (!this.developerToken && !authWindow.isDestroyed()) {
+          if (!this.hasUsableDeveloperToken() && !authWindow.isDestroyed()) {
             const devToken = await authWindow.webContents
               .executeJavaScript(
                 `
@@ -261,33 +354,43 @@ export class AppleMusicSessionManager {
               `
               )
               .catch(() => null)
-            if (typeof devToken === 'string' && devToken.startsWith('eyJ')) {
+            if (typeof devToken === 'string' && this.hasUsableDeveloperToken(devToken)) {
               this.developerToken = devToken
             }
           }
 
           if (mutCookie && mutCookie.value) {
-            resolved = true
-            if (pollTimer) clearInterval(pollTimer)
-            this.mediaUserToken = decodeURIComponent(mutCookie.value.trim())
-            if (!this.developerToken) {
+            const decodedMut = safeDecode(mutCookie.value.trim()).trim()
+            if (!decodedMut) return
+            this.mediaUserToken = decodedMut
+            if (!this.hasUsableDeveloperToken()) {
               await this.fetchDeveloperToken()
             }
+            if (pollTimer) {
+              clearInterval(pollTimer)
+              pollTimer = null
+            }
             try {
-              authWindow.close()
+              if (!authWindow.isDestroyed()) authWindow.close()
             } catch {}
-            resolve({
-              authenticated: true,
+            const authenticated = this.isAuthenticated()
+            finish({
+              authenticated,
               developerToken: this.developerToken,
-              mediaUserToken: this.mediaUserToken
+              mediaUserToken: this.mediaUserToken,
+              ...(authenticated ? {} : { error: 'Signed in to Apple Music, but could not retrieve a valid developer token. Supply one manually or check network access.' })
             })
           }
         } catch {
-          // Continue polling
+          // Continue polling until sign-in completes or window closes
+        } finally {
+          checking = false
         }
       }
 
-      pollTimer = setInterval(checkAuth, 1200)
+      pollTimer = setInterval(() => {
+        void checkAuth()
+      }, 1200)
 
       authWindow.webContents.on('did-finish-load', () => {
         void checkAuth()
@@ -297,7 +400,13 @@ export class AppleMusicSessionManager {
       })
 
       authWindow.on('closed', async () => {
-        if (pollTimer) clearInterval(pollTimer)
+        if (pollTimer) {
+          clearInterval(pollTimer)
+          pollTimer = null
+        }
+        if (this.activeLoginWindow === authWindow) {
+          this.activeLoginWindow = null
+        }
         if (!resolved) {
           try {
             const cookies = await authSession.cookies.get({ domain: 'apple.com' })
@@ -305,20 +414,24 @@ export class AppleMusicSessionManager {
               (c) => c.name.toLowerCase() === 'media-user-token' || c.name.toLowerCase() === 'music-user-token'
             )
             if (mutCookie && mutCookie.value) {
-              this.mediaUserToken = decodeURIComponent(mutCookie.value.trim())
-              if (!this.developerToken) {
-                await this.fetchDeveloperToken()
+              const decodedMut = safeDecode(mutCookie.value.trim()).trim()
+              if (decodedMut) {
+                this.mediaUserToken = decodedMut
+                if (!this.hasUsableDeveloperToken()) {
+                  await this.fetchDeveloperToken()
+                }
+                const authenticated = this.isAuthenticated()
+                finish({
+                  authenticated,
+                  developerToken: this.developerToken,
+                  mediaUserToken: this.mediaUserToken,
+                  ...(authenticated ? {} : { error: 'Signed in to Apple Music, but could not retrieve a valid developer token. Supply one manually or check network access.' })
+                })
+                return
               }
-              resolved = true
-              resolve({
-                authenticated: true,
-                developerToken: this.developerToken,
-                mediaUserToken: this.mediaUserToken
-              })
-              return
             }
           } catch {}
-          resolve({
+          finish({
             authenticated: this.isAuthenticated(),
             developerToken: this.developerToken,
             mediaUserToken: this.mediaUserToken,
@@ -328,9 +441,18 @@ export class AppleMusicSessionManager {
       })
 
       void authWindow.loadURL('https://music.apple.com', {
-        userAgent: APPLE_MUSIC_WEB_UA
+        userAgent: loginUa
       })
     })
+
+    this.activeLoginPromise = loginPromise
+    try {
+      return await loginPromise
+    } finally {
+      if (this.activeLoginPromise === loginPromise) {
+        this.activeLoginPromise = null
+      }
+    }
   }
 }
 

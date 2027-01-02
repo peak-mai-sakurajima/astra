@@ -2,7 +2,12 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   YouTubeMusicService,
-  extractCleanVideoId
+  YTM_GOOGLE_BLOCKED_ERROR,
+  extractCleanVideoId,
+  extractYouTubeAuthCookiesFromList,
+  isAllowedYouTubeAuthPopupUrl,
+  isGoogleBlockedSignInText,
+  isGoogleBlockedSignInUrl
 } from './youtubeMusic.ts'
 
 test('extractCleanVideoId extracts 11-char IDs from various formats and protocols', () => {
@@ -1968,6 +1973,229 @@ test('YouTubeMusicService parses leading duration subtitles, inline bullets, mul
     assert.equal(radio[0].duration, 227)
   } finally {
     globalThis.fetch = originalFetch
+  }
+})
+
+test('extractYouTubeAuthCookiesFromList rejects partial or missing session cookies and accepts full music.youtube.com sessions', () => {
+  // Partial cookie set without YouTube session cookies (e.g., SAPISID alone)
+  assert.equal(extractYouTubeAuthCookiesFromList([{ name: 'SAPISID', value: 'only-sapisid' }]), null)
+  // Session cookie present without SAPISID / PAPISID
+  assert.equal(extractYouTubeAuthCookiesFromList([{ name: 'SID', value: 'only-sid' }, { name: 'HSID', value: 'abc' }]), null)
+  // Valid music.youtube.com cookie set
+  const result = extractYouTubeAuthCookiesFromList([
+    { name: 'SID', value: 'sid-1' },
+    { name: 'HSID', value: 'hsid-1' },
+    { name: '__Secure-3PAPISID', value: 'papisid-3' },
+    { name: 'HSID', value: 'hsid-2' }
+  ])
+  assert.ok(result)
+  assert.equal(result.sapisid, 'papisid-3')
+  assert.equal(result.cookieHeader, 'SID=sid-1; HSID=hsid-2; __Secure-3PAPISID=papisid-3')
+
+  // Malformed percent sequence in pasted cookie does not crash authenticateWithFullCookie
+  const svc = new YouTubeMusicService()
+  assert.equal(svc.authenticateWithFullCookie('SAPISID=abc%ZZ123; SID=s1'), true)
+  assert.equal(svc.sapisid, 'abc%ZZ123')
+})
+
+test('isAllowedYouTubeAuthPopupUrl allows only HTTPS Google/YouTube auth hosts', () => {
+  assert.equal(isAllowedYouTubeAuthPopupUrl('https://accounts.google.com/v3/signin/challenge'), true)
+  assert.equal(isAllowedYouTubeAuthPopupUrl('https://music.youtube.com/'), true)
+  assert.equal(isAllowedYouTubeAuthPopupUrl('http://accounts.google.com/signin'), false)
+  assert.equal(isAllowedYouTubeAuthPopupUrl('https://evil.google.com/phish'), false)
+  assert.equal(isAllowedYouTubeAuthPopupUrl('https://sites.google.com/view/foo'), false)
+  assert.equal(isAllowedYouTubeAuthPopupUrl('https://accounts.google.com.evil.com/'), false)
+})
+
+test('isGoogleBlockedSignInUrl and isGoogleBlockedSignInText identify embedded-browser rejections cleanly', () => {
+  assert.equal(isGoogleBlockedSignInUrl('https://accounts.google.com/v3/signin/rejected?continue=x'), true)
+  assert.equal(isGoogleBlockedSignInUrl('https://accounts.youtube.com/signin/rejected'), true)
+  assert.equal(isGoogleBlockedSignInUrl('https://accounts.google.com/o/oauth2/auth?error=disallowed_useragent'), true)
+  assert.equal(isGoogleBlockedSignInUrl('https://accounts.google.com/v3/signin/identifier'), false)
+  assert.equal(isGoogleBlockedSignInUrl('https://evil.com/signin/rejected'), false)
+  assert.equal(isGoogleBlockedSignInUrl('http://accounts.google.com/v3/signin/rejected'), false)
+
+  assert.equal(isGoogleBlockedSignInText("Couldn't sign you in. This browser or app may not be secure."), true)
+  assert.equal(isGoogleBlockedSignInText('Try using a different browser.'), true)
+  assert.equal(isGoogleBlockedSignInText('Enter your email or phone'), false)
+  assert.ok(YTM_GOOGLE_BLOCKED_ERROR.includes('Use Cookie / SAPISID'))
+})
+
+test('openInteractiveLoginWindow locks titles, catches in-page/popup blocks, and resolves before close()', async () => {
+  const { EventEmitter } = await import('node:events')
+  const { YTM_SIGN_IN_WINDOW_TITLE } = await import('./youtubeMusic.ts')
+
+  type MockWin = {
+    title: string
+    destroyed: boolean
+    url: string
+    bodyText: string
+    events: InstanceType<typeof EventEmitter>
+    wcEvents: InstanceType<typeof EventEmitter>
+    windowOpenHandler: ((details: { url: string }) => unknown) | null
+    setTitle: (next: string) => void
+    isDestroyed: () => boolean
+    isMinimized: () => boolean
+    restore: () => void
+    show: () => void
+    focus: () => void
+    close: () => void
+    loadURL: (url: string) => Promise<void>
+    on: (ev: string, fn: (...args: unknown[]) => void) => void
+    webContents: {
+      on: (ev: string, fn: (...args: unknown[]) => void) => void
+      setWindowOpenHandler: (fn: (details: { url: string }) => unknown) => void
+      getURL: () => string
+      executeJavaScript: (code: string, userGesture?: boolean) => Promise<string>
+    }
+  }
+
+  const createMockWin = (initialTitle = ''): MockWin => {
+    const events = new EventEmitter()
+    const wcEvents = new EventEmitter()
+    const win: MockWin = {
+      title: initialTitle,
+      destroyed: false,
+      url: 'https://accounts.google.com/ServiceLogin',
+      bodyText: '',
+      events,
+      wcEvents,
+      windowOpenHandler: null,
+      setTitle(next) { win.title = next },
+      isDestroyed() { return win.destroyed },
+      isMinimized() { return false },
+      restore() {},
+      show() {},
+      focus() {},
+      close() {
+        if (win.destroyed) return
+        win.destroyed = true
+        events.emit('closed')
+      },
+      async loadURL(url) { win.url = url },
+      on(ev, fn) { events.on(ev, fn) },
+      webContents: {
+        on(ev, fn) { wcEvents.on(ev, fn) },
+        setWindowOpenHandler(fn) { win.windowOpenHandler = fn },
+        getURL() { return win.url },
+        async executeJavaScript() { return win.bodyText },
+      },
+    }
+    return win
+  }
+
+  const createElectronMock = (cookies: Array<{ name: string; value: string }>) => {
+    const windows: MockWin[] = []
+    class MockBrowserWindow {
+      constructor(opts: { title?: string }) {
+        const w = createMockWin(opts?.title ?? '')
+        windows.push(w)
+        return w as unknown as MockBrowserWindow
+      }
+    }
+    return {
+      windows,
+      module: {
+        BrowserWindow: MockBrowserWindow,
+        session: {
+          fromPartition: () => ({
+            setUserAgent: () => undefined,
+            cookies: { get: async () => cookies },
+          }),
+        },
+        shell: { openExternal: async () => undefined },
+      } as unknown as typeof import('electron'),
+    }
+  }
+
+  // 1) Main window title lock + SPA in-page /signin/rejected detection.
+  {
+    const mock = createElectronMock([])
+    const svc = new YouTubeMusicService()
+    const promise = svc.openInteractiveLoginWindow(null, mock.module)
+    await new Promise((r) => setTimeout(r, 0))
+    const win = mock.windows[0]
+    let prevented = false
+    win.events.emit('page-title-updated', { preventDefault: () => { prevented = true } }, 'Google Sign In')
+    assert.equal(prevented, true)
+    assert.equal(win.title, YTM_SIGN_IN_WINDOW_TITLE)
+
+    const popupDecision = win.windowOpenHandler?.({ url: 'https://accounts.google.com/v3/signin/identifier' }) as {
+      action: string
+      overrideBrowserWindowOptions?: { title?: string }
+    }
+    assert.equal(popupDecision.action, 'allow')
+    assert.equal(popupDecision.overrideBrowserWindowOptions?.title, YTM_SIGN_IN_WINDOW_TITLE)
+
+    win.url = 'https://accounts.google.com/v3/signin/rejected?continue=https://music.youtube.com/'
+    win.wcEvents.emit('did-navigate-in-page')
+    const result = await promise
+    assert.equal(result.authenticated, false)
+    assert.equal(result.error, YTM_GOOGLE_BLOCKED_ERROR)
+    assert.equal(win.isDestroyed(), true)
+  }
+
+  // 2) Child popup body text rejection detection + title lock.
+  {
+    const mock = createElectronMock([])
+    const svc = new YouTubeMusicService()
+    const promise = svc.openInteractiveLoginWindow(null, mock.module)
+    await new Promise((r) => setTimeout(r, 0))
+    const win = mock.windows[0]
+    const child = createMockWin('Popup')
+    win.wcEvents.emit('did-create-window', child)
+    assert.equal(child.title, YTM_SIGN_IN_WINDOW_TITLE)
+    let childPrevented = false
+    child.events.emit('page-title-updated', { preventDefault: () => { childPrevented = true } }, 'Evil Title')
+    assert.equal(childPrevented, true)
+    assert.equal(child.title, YTM_SIGN_IN_WINDOW_TITLE)
+
+    child.url = 'https://accounts.google.com/v3/signin/identifier'
+    child.bodyText = 'This browser or app may not be secure. Try using a different browser.'
+    child.wcEvents.emit('did-finish-load')
+    const result = await promise
+    assert.equal(result.authenticated, false)
+    assert.equal(result.error, YTM_GOOGLE_BLOCKED_ERROR)
+    assert.equal(child.isDestroyed(), true)
+    assert.equal(win.isDestroyed(), true)
+  }
+
+  // 3) Successful login resolves before synchronous 'closed' fires even if cookies disappear on close.
+  {
+    let reads = 0
+    const windows: MockWin[] = []
+    class MockBrowserWindow {
+      constructor(opts: { title?: string }) {
+        const w = createMockWin(opts?.title ?? '')
+        windows.push(w)
+        return w as unknown as MockBrowserWindow
+      }
+    }
+    const flakyElectron = {
+      BrowserWindow: MockBrowserWindow,
+      session: {
+        fromPartition: () => ({
+          setUserAgent: () => undefined,
+          cookies: {
+            get: async () => {
+              reads += 1
+              return reads === 1 ? [{ name: 'SID', value: 's1' }, { name: 'SAPISID', value: 'p1' }] : []
+            },
+          },
+        }),
+      },
+      shell: { openExternal: async () => undefined },
+    } as unknown as typeof import('electron')
+    const svc = new YouTubeMusicService()
+    const promise = svc.openInteractiveLoginWindow(null, flakyElectron)
+    await new Promise((r) => setTimeout(r, 0))
+    const win = windows[0]
+    win.url = 'https://music.youtube.com/'
+    win.wcEvents.emit('did-finish-load')
+    const result = await promise
+    assert.equal(result.authenticated, true)
+    assert.equal(result.sapisid, 'p1')
+    assert.equal(result.error, undefined)
   }
 })
 

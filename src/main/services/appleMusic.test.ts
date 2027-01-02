@@ -534,3 +534,10 @@ test('AppleMusicStreamService falls back to YouTube audio or clear preview when 
   assert.ok(!streamUrl?.includes('protected.m3u8'))
   assert.ok(typeof streamUrl === 'string' && streamUrl.length > 0)
 })
+
+test('AppleMusicSessionManager extractMutFromCookie safely handles malformed percent encoding and blank values', () => {
+  const manager = new AppleMusicSessionManager()
+  assert.equal(manager.extractMutFromCookie('media-user-token=abc%ZZ123; foo=bar'), 'abc%ZZ123')
+  assert.throws(() => manager.extractMutFromCookie('media-user-token=%20%20; foo=bar'))
+  assert.throws(() => manager.extractMutFromCookie('   '))
+})

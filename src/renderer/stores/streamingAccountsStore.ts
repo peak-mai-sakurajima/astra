@@ -42,11 +42,13 @@ interface StreamingAccountsState {
 
   init: () => Promise<void>
   connectAppleMusic: () => Promise<boolean>
+  connectAppleMusicWithToken: (cookieOrToken: string, developerToken?: string) => Promise<boolean>
   disconnectAppleMusic: () => Promise<void>
   matchLibrary: () => Promise<void>
   cancelMatch: () => void
 
   connectYouTubeMusic: (cookieOrSapisid: string) => Promise<boolean>
+  connectYouTubeMusicInteractive: () => Promise<boolean>
   disconnectYouTubeMusic: () => Promise<void>
   syncYouTubeMusicFeed: (force?: boolean) => Promise<boolean>
   refreshYouTubeMusicSyncState: () => Promise<void>
@@ -127,12 +129,25 @@ export const useStreamingAccountsStore = create<StreamingAccountsState>((set, ge
       // Restore Apple Music in main if stored
       if (storedMut && window.electronAPI?.appleMusicAuth) {
         try {
-          const authRes = await window.electronAPI.appleMusicAuth({ token: storedMut })
+          let authRes = await window.electronAPI.appleMusicAuth({
+            token: storedMut,
+            ...(storedDevToken ? { developerToken: storedDevToken } : {})
+          })
+          if (!authRes?.authenticated && storedDevToken) {
+            authRes = await window.electronAPI.appleMusicAuth({ token: storedMut })
+            if (authRes?.authenticated) {
+              if (authRes.developerToken) {
+                localStorage.setItem(APPLE_MUSIC_DEV_TOKEN_STORAGE_KEY, authRes.developerToken)
+              } else {
+                localStorage.removeItem(APPLE_MUSIC_DEV_TOKEN_STORAGE_KEY)
+              }
+            }
+          }
           if (authRes?.authenticated) {
             set({
               appleMusicConnected: true,
               appleMusicMut: storedMut,
-              appleMusicDevToken: authRes.developerToken || storedDevToken
+              appleMusicDevToken: authRes.developerToken || null
             })
           }
         } catch {
@@ -220,6 +235,53 @@ export const useStreamingAccountsStore = create<StreamingAccountsState>((set, ge
         appleMusicConnected: false,
         appleMusicIsConnecting: false,
         appleMusicError: err?.message || 'Failed to open Apple Music login window.'
+      })
+      return false
+    }
+  },
+
+  connectAppleMusicWithToken: async (cookieOrToken: string, developerToken?: string) => {
+    const trimmed = cookieOrToken.trim()
+    if (!trimmed) {
+      set({ appleMusicError: 'Please provide a media-user-token or Apple Music cookie header.' })
+      return false
+    }
+    if (!window.electronAPI?.appleMusicAuth) {
+      set({ appleMusicError: 'Apple Music auth API is unavailable in this environment.' })
+      return false
+    }
+    set({ appleMusicIsConnecting: true, appleMusicError: null })
+    try {
+      const cleanDevToken = developerToken?.trim()
+      const result = await window.electronAPI.appleMusicAuth({
+        cookieHeader: trimmed,
+        ...(cleanDevToken ? { developerToken: cleanDevToken } : {})
+      })
+      if (result?.authenticated && result.mediaUserToken) {
+        localStorage.setItem(APPLE_MUSIC_MUT_STORAGE_KEY, result.mediaUserToken)
+        if (result.developerToken) {
+          localStorage.setItem(APPLE_MUSIC_DEV_TOKEN_STORAGE_KEY, result.developerToken)
+        }
+        set({
+          appleMusicConnected: true,
+          appleMusicMut: result.mediaUserToken,
+          appleMusicDevToken: result.developerToken || null,
+          appleMusicIsConnecting: false,
+          appleMusicError: null
+        })
+        return true
+      }
+      set({
+        appleMusicConnected: false,
+        appleMusicIsConnecting: false,
+        appleMusicError: result?.error || 'Could not authenticate with the provided token or cookie.'
+      })
+      return false
+    } catch (err: any) {
+      set({
+        appleMusicConnected: false,
+        appleMusicIsConnecting: false,
+        appleMusicError: err?.message || 'Failed to authenticate Apple Music token.'
       })
       return false
     }
@@ -427,6 +489,45 @@ export const useStreamingAccountsStore = create<StreamingAccountsState>((set, ge
         youtubeMusicConnected: false,
         youtubeMusicIsConnecting: false,
         youtubeMusicError: err?.message || 'Failed to connect YouTube Music.'
+      })
+      return false
+    }
+  },
+
+  connectYouTubeMusicInteractive: async () => {
+    if (!window.electronAPI?.youtubeMusicLoginWindow) {
+      set({ youtubeMusicError: 'YouTube Music sign-in window is unavailable in this environment.' })
+      return false
+    }
+    set({ youtubeMusicIsConnecting: true, youtubeMusicError: null })
+    try {
+      const res = await window.electronAPI.youtubeMusicLoginWindow()
+      if (res?.authenticated) {
+        const persisted = res.cookieHeader || res.sapisid || res.oauthToken
+        if (persisted) {
+          localStorage.setItem(YOUTUBE_MUSIC_AUTH_STORAGE_KEY, persisted)
+        }
+        set({
+          youtubeMusicConnected: true,
+          youtubeMusicSapisid: res.sapisid || null,
+          youtubeMusicOauthToken: res.oauthToken || null,
+          youtubeMusicIsConnecting: false,
+          youtubeMusicError: null
+        })
+        void get().syncYouTubeMusicFeed(true)
+        return true
+      }
+      set({
+        youtubeMusicConnected: false,
+        youtubeMusicIsConnecting: false,
+        youtubeMusicError: res?.error || 'Sign-in window closed before YouTube Music authentication finished.'
+      })
+      return false
+    } catch (err: any) {
+      set({
+        youtubeMusicConnected: false,
+        youtubeMusicIsConnecting: false,
+        youtubeMusicError: err?.message || 'Failed to open YouTube Music sign-in window.'
       })
       return false
     }

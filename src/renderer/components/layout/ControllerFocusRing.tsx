@@ -35,6 +35,12 @@ export default function ControllerFocusRing({ active }: ControllerFocusRingProps
     let rafId = 0
     let animateUntil = 0
     let lastTarget: HTMLElement | null = null
+    let isVisible = false
+    let lastTransition = ''
+    let lastWidth = -1
+    let lastHeight = -1
+    let lastLeft = Number.NaN
+    let lastTop = Number.NaN
 
     const resolveTarget = (): HTMLElement | null => {
       const el = document.activeElement
@@ -43,8 +49,16 @@ export default function ControllerFocusRing({ active }: ControllerFocusRingProps
     }
 
     const hide = (): void => {
-      ring.classList.remove('is-visible')
+      if (isVisible) {
+        ring.classList.remove('is-visible')
+        isVisible = false
+      }
       lastTarget = null
+      lastWidth = -1
+      lastHeight = -1
+      lastLeft = Number.NaN
+      lastTop = Number.NaN
+      lastTransition = ''
     }
 
     const frame = (now: number): void => {
@@ -64,11 +78,32 @@ export default function ControllerFocusRing({ active }: ControllerFocusRingProps
         ring.style.borderRadius = radius && radius !== '0px' ? radius : '10px'
       }
 
-      ring.style.transition = (now < animateUntil ? GLIDE_TRANSITION : '') + STATIC_TRANSITION
-      ring.style.width = `${rect.width}px`
-      ring.style.height = `${rect.height}px`
-      ring.style.transform = `translate(${rect.left}px, ${rect.top}px)`
-      ring.classList.add('is-visible')
+      const nextTransition = (now < animateUntil ? GLIDE_TRANSITION : '') + STATIC_TRANSITION
+      if (nextTransition !== lastTransition) {
+        ring.style.transition = nextTransition
+        lastTransition = nextTransition
+      }
+      const nextWidth = Math.round(rect.width * 2) / 2
+      const nextHeight = Math.round(rect.height * 2) / 2
+      const nextLeft = Math.round(rect.left * 2) / 2
+      const nextTop = Math.round(rect.top * 2) / 2
+      if (nextWidth !== lastWidth) {
+        ring.style.width = `${nextWidth}px`
+        lastWidth = nextWidth
+      }
+      if (nextHeight !== lastHeight) {
+        ring.style.height = `${nextHeight}px`
+        lastHeight = nextHeight
+      }
+      if (nextLeft !== lastLeft || nextTop !== lastTop) {
+        ring.style.transform = `translate(${nextLeft}px, ${nextTop}px)`
+        lastLeft = nextLeft
+        lastTop = nextTop
+      }
+      if (!isVisible) {
+        ring.classList.add('is-visible')
+        isVisible = true
+      }
       rafId = window.requestAnimationFrame(frame)
     }
 

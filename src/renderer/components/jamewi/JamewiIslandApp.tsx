@@ -215,13 +215,18 @@ export default function JamewiIslandApp() {
     return () => window.clearInterval(id)
   }, [activeDemo.durationSeconds, demoPlaying, isDemo])
 
-  // Live animation clock for karaoke sweep/rise when playing
+  // Live animation clock for karaoke sweep/rise when playing (capped ~33fps to avoid 60-240Hz React re-renders)
   const isPlaying = isDemo ? demoPlaying : snapshot?.playbackState === 'playing'
   useEffect(() => {
     if (!isPlaying || !hasMedia || (state.minimized && !hovered)) return
     let frameId = 0
-    const tick = () => {
-      setClockMs(Date.now())
+    let lastTickMs = 0
+    const JAMEWI_CLOCK_INTERVAL_MS = 30
+    const tick = (timestamp: number) => {
+      if (lastTickMs === 0 || timestamp - lastTickMs >= JAMEWI_CLOCK_INTERVAL_MS) {
+        lastTickMs = timestamp
+        setClockMs(Date.now())
+      }
       frameId = window.requestAnimationFrame(tick)
     }
     frameId = window.requestAnimationFrame(tick)

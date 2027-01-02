@@ -7,7 +7,11 @@ import {
   type SpectrogramNativeResult,
 } from '../native/index'
 import { parseColorToRgba, resolveColorToRgb, type RgbaColor } from '../../utils/color'
-import { defaultVisualizerSessionSource, type VisualizerSessionSource } from './dataSource'
+import {
+  defaultVisualizerSessionSource,
+  shouldAnimateVisualizerSession,
+  type VisualizerSessionSource,
+} from './dataSource'
 import { FrameScheduler } from './frameScheduler'
 import { VisualizerFrameLoop } from './visualizerFrameLoop'
 import {
@@ -257,6 +261,7 @@ export class Spectrogram {
   private gridKey = ''
   private lastNativeConfigKey: string | null = null
   private unsubscribeSessionChange: (() => void) | null = null
+  private unsubscribeAnimationChange: (() => void) | null = null
 
   constructor(canvas: HTMLCanvasElement, options: SpectrogramOptions = {}) {
     this.canvas = canvas
@@ -272,7 +277,7 @@ export class Spectrogram {
     this.updatePackedColors()
     this.frameLoop = new VisualizerFrameLoop({
       frameScheduler,
-      shouldRun: () => this.dataSource.isPlaying(),
+      shouldRun: () => shouldAnimateVisualizerSession(this.dataSource),
       onFrame: this.drawFrame,
     })
 
@@ -293,9 +298,16 @@ export class Spectrogram {
     if (this.unsubscribeSessionChange) {
       this.unsubscribeSessionChange()
     }
+    if (this.unsubscribeAnimationChange) {
+      this.unsubscribeAnimationChange()
+      this.unsubscribeAnimationChange = null
+    }
     this.unsubscribeSessionChange = this.dataSource.subscribeToSessionChanges(() => {
       this.resetDisplay()
     })
+    this.unsubscribeAnimationChange = this.dataSource.subscribeToAnimationChanges?.(() => {
+      this.frameLoop.invalidate()
+    }) ?? null
   }
 
   private resetDisplay(): void {
@@ -687,6 +699,10 @@ export class Spectrogram {
     if (this.unsubscribeSessionChange) {
       this.unsubscribeSessionChange()
       this.unsubscribeSessionChange = null
+    }
+    if (this.unsubscribeAnimationChange) {
+      this.unsubscribeAnimationChange()
+      this.unsubscribeAnimationChange = null
     }
   }
 }

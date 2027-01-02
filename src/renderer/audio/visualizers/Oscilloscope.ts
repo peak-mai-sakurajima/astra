@@ -7,7 +7,11 @@ import {
 } from '../native/index'
 import { getNormalizedOscilloscopeDisplaySamples, OSCILLOSCOPE_VISUAL_GAIN } from '../native/oscilloscopeDisplaySamples'
 import { colorToRgbChannels, multiplyColorAlpha } from '../../utils/color'
-import { defaultVisualizerSessionSource, type VisualizerSessionSource } from './dataSource'
+import {
+  defaultVisualizerSessionSource,
+  shouldAnimateVisualizerSession,
+  type VisualizerSessionSource,
+} from './dataSource'
 import { FrameScheduler } from './frameScheduler'
 import { VisualizerFrameLoop } from './visualizerFrameLoop'
 
@@ -85,6 +89,7 @@ export class Oscilloscope {
   private samplesReceived = 0
   private lastSampleRate = 0
   private unsubscribeSessionChange: (() => void) | null = null
+  private unsubscribeAnimationChange: (() => void) | null = null
   private staticLayerCanvas: HTMLCanvasElement
   private staticLayerCtx: CanvasRenderingContext2D
   private staticLayerKey = ''
@@ -108,7 +113,7 @@ export class Oscilloscope {
       frameScheduler,
       // Native DSP is required; when it's unavailable, stop the loop after one
       // frame (warned once) instead of spinning — preserves Astra's fallback behavior.
-      shouldRun: () => this.nativeReady() && this.dataSource.isPlaying(),
+      shouldRun: () => this.nativeReady() && shouldAnimateVisualizerSession(this.dataSource),
       onFrame: this.drawFrame,
     })
     this.staticLayerCanvas = document.createElement('canvas')
@@ -124,9 +129,16 @@ export class Oscilloscope {
     if (this.unsubscribeSessionChange) {
       this.unsubscribeSessionChange()
     }
+    if (this.unsubscribeAnimationChange) {
+      this.unsubscribeAnimationChange()
+      this.unsubscribeAnimationChange = null
+    }
     this.unsubscribeSessionChange = this.dataSource.subscribeToSessionChanges(() => {
       this.reset()
     })
+    this.unsubscribeAnimationChange = this.dataSource.subscribeToAnimationChanges?.(() => {
+      this.frameLoop.invalidate()
+    }) ?? null
   }
 
   private nativeReady(): boolean {
@@ -428,6 +440,10 @@ export class Oscilloscope {
     if (this.unsubscribeSessionChange) {
       this.unsubscribeSessionChange()
       this.unsubscribeSessionChange = null
+    }
+    if (this.unsubscribeAnimationChange) {
+      this.unsubscribeAnimationChange()
+      this.unsubscribeAnimationChange = null
     }
 
     if (this.nativeReady()) {

@@ -6,7 +6,11 @@ import {
   transformPointInto,
 } from './vectorscopeGrids'
 import { MultibandSplitter, MultibandBuffer, createMultibandChunk, type MultibandChunk } from './multibandSplitter'
-import { defaultVisualizerSessionSource, type VisualizerSessionSource } from './dataSource'
+import {
+  defaultVisualizerSessionSource,
+  shouldAnimateVisualizerSession,
+  type VisualizerSessionSource,
+} from './dataSource'
 import { FrameScheduler } from './frameScheduler'
 import { VisualizerFrameLoop } from './visualizerFrameLoop'
 import { createVectorscopeGpuRenderer, type VectorscopeGpuRenderer, type VectorscopePointContext } from './vectorscopeGpu'
@@ -87,6 +91,7 @@ export class Vectorscope {
   private nativeInitialized = false
   private lastSampleRate = 0
   private unsubscribeSessionChange: (() => void) | null = null
+  private unsubscribeAnimationChange: (() => void) | null = null
   private splitter: MultibandSplitter = new MultibandSplitter()
   private multibandBuffer: MultibandBuffer = new MultibandBuffer()
   private multibandScratch: MultibandChunk = createMultibandChunk(0)
@@ -122,7 +127,7 @@ export class Vectorscope {
     this.nativeAnalyzer = nativeAnalyzer === undefined ? nativeVectorscope : nativeAnalyzer
     this.frameLoop = new VisualizerFrameLoop({
       frameScheduler,
-      shouldRun: () => this.dataSource.isPlaying(),
+      shouldRun: () => shouldAnimateVisualizerSession(this.dataSource),
       onFrame: this.drawFrame,
     })
 
@@ -160,9 +165,16 @@ export class Vectorscope {
     if (this.unsubscribeSessionChange) {
       this.unsubscribeSessionChange()
     }
+    if (this.unsubscribeAnimationChange) {
+      this.unsubscribeAnimationChange()
+      this.unsubscribeAnimationChange = null
+    }
     this.unsubscribeSessionChange = this.dataSource.subscribeToSessionChanges(() => {
       this.resetDisplay()
     })
+    this.unsubscribeAnimationChange = this.dataSource.subscribeToAnimationChanges?.(() => {
+      this.frameLoop.invalidate()
+    }) ?? null
   }
 
   private initNative(): void {
@@ -692,6 +704,10 @@ export class Vectorscope {
     if (this.unsubscribeSessionChange) {
       this.unsubscribeSessionChange()
       this.unsubscribeSessionChange = null
+    }
+    if (this.unsubscribeAnimationChange) {
+      this.unsubscribeAnimationChange()
+      this.unsubscribeAnimationChange = null
     }
 
     if (this.isNativeAvailable()) {

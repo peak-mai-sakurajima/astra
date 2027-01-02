@@ -183,21 +183,11 @@
 
 .blyrics-word-highlight .blyrics--letter {
 	color: var(--blyrics-lyric-active-color);
-	-webkit-mask-image: linear-gradient(90deg, #000 0, #000 50%, #0000 calc(50% + var(--mask-fade, 3%)));
-	mask-image: linear-gradient(90deg, #000 0, #000 50%, #0000 calc(50% + var(--mask-fade, 3%)));
-	-webkit-mask-repeat: no-repeat;
-	mask-repeat: no-repeat;
-	-webkit-mask-size: calc((var(--letters, 1) + 2) * 100%) 100%;
-	mask-size: calc((var(--letters, 1) + 2) * 100%) 100%;
-	-webkit-mask-position: 0% 0%;
-	mask-position: 0% 0%;
+	clip-path: inset(-25% 100% -25% 0%);
 }
 
 .blyrics-word-highlight.blyrics-rtl .blyrics--letter {
-	-webkit-mask-image: linear-gradient(270deg, #000 0, #000 50%, #0000 calc(50% + var(--mask-fade, 3%)));
-	mask-image: linear-gradient(270deg, #000 0, #000 50%, #0000 calc(50% + var(--mask-fade, 3%)));
-	-webkit-mask-position: 100% 0%;
-	mask-position: 100% 0%;
+	clip-path: inset(-25% 0% -25% 100%);
 }
 
 [blyrics-alt-hover] .blyrics--word:hover {

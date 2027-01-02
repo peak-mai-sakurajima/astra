@@ -45,6 +45,7 @@ const MAX_STREAMS = 4
 const JUMP_RESET_SECONDS = 0.8
 const MAX_THREAD_DPR = 1.5
 const MAX_THREAD_CANVAS_PIXELS = 4_000_000
+const MIN_EFFECTS_FRAME_INTERVAL_MS = 12
 
 interface ThreadPoint {
   x: number
@@ -145,6 +146,7 @@ export class LyricsEffects {
   private wiggleBuffer = new Float32Array(128)
   private hitWords = new WeakSet<HTMLElement>()
   private lastFrameAt = 0
+  private lastEffectTickAt = 0
   private lastLyricTime = -1
   private resizeObserver: ResizeObserver | null = null
   private destroyed = false
@@ -163,10 +165,23 @@ export class LyricsEffects {
     const reduced = this.host.prefersReducedMotion()
     const lines = this.host.getLines()
 
-    if (this.lastLyricTime >= 0 && Math.abs(lyricTimeSeconds - this.lastLyricTime) > JUMP_RESET_SECONDS) {
+    const isFirstTick = this.lastLyricTime < 0
+    const isJump = !isFirstTick && Math.abs(lyricTimeSeconds - this.lastLyricTime) > JUMP_RESET_SECONDS
+    if (isJump) {
       this.resetThread()
       this.hitWords = new WeakSet<HTMLElement>()
     }
+
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now()
+    if (
+      isPlaying &&
+      !isFirstTick &&
+      !isJump &&
+      nowMs - this.lastEffectTickAt < MIN_EFFECTS_FRAME_INTERVAL_MS
+    ) {
+      return
+    }
+    this.lastEffectTickAt = nowMs
     this.lastLyricTime = lyricTimeSeconds
 
     const sustainedActive = settings.sustainedVocalEnabled && !reduced && isPlaying && lines.length > 0
@@ -216,6 +231,7 @@ export class LyricsEffects {
     this.lineMetaCache = new WeakMap<LineData, CachedLineMeta>()
     this.hitWords = new WeakSet<HTMLElement>()
     this.lastLyricTime = -1
+    this.lastEffectTickAt = 0
   }
 
   destroy(): void {
@@ -397,10 +413,10 @@ export class LyricsEffects {
         const vibrato = sustainedVibrato(time, progress)
         const gold = sustainedGoldFactor(part.duration, thresholdS, goldenS)
         const rawIntensity = sustainedGlowIntensity(progress, bias)
-        // Quantize text-shadow updates to ~16 discrete steps to avoid re-rasterizing glyph blurs every frame,
-        // while transform (scale + vibrato) updates smoothly at full frame rate.
-        const quantizedIntensity = Math.round(rawIntensity * 16) / 16
-        const quantizedGold = Math.round(gold * 12) / 12
+        // Quantize text-shadow updates to 4 discrete steps so glyph blurs are rarely re-rasterized,
+        // while transform (scale + vibrato) updates smoothly on the compositor.
+        const quantizedIntensity = Math.round(rawIntensity * 4) / 4
+        const quantizedGold = Math.round(gold * 4) / 4
         const glow = sustainedTextShadow(quantizedIntensity, quantizedGold)
         const transform = `scale(${scale.toFixed(3)}) translate(${vibrato.x.toFixed(2)}px, ${vibrato.y.toFixed(2)}px)`
 

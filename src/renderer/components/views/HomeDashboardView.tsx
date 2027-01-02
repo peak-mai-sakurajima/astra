@@ -194,8 +194,11 @@ export default function HomeDashboardView() {
     let height = 0
     let starField: StarField = createStarField(1, 1)
     let rafId: number | null = null
+    let frameTimerId: number | null = null
+    let daytimeTimerId: number | null = null
     let lastSkyMinute = -1
     let active = true
+    const STARFIELD_FRAME_INTERVAL_MS = 80
     const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
     let palette = getAdaptivePalette(resolveHomeSkyDate(new Date(), homeSkyTimePreference))
 
@@ -209,6 +212,33 @@ export default function HomeDashboardView() {
       applyTint()
       lastSkyMinute = getMinuteStamp(realNow)
     }
+    const stop = () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId)
+      rafId = null
+      if (frameTimerId !== null) window.clearTimeout(frameTimerId)
+      frameTimerId = null
+      if (daytimeTimerId !== null) window.clearTimeout(daytimeTimerId)
+      daytimeTimerId = null
+    }
+    const scheduleNextFrame = () => {
+      if (!active || document.hidden || frameTimerId !== null || rafId !== null) return
+      frameTimerId = window.setTimeout(() => {
+        frameTimerId = null
+        if (!active || document.hidden) return
+        rafId = window.requestAnimationFrame(drawFrame)
+      }, STARFIELD_FRAME_INTERVAL_MS)
+    }
+    const scheduleDaytimeCheck = () => {
+      if (!active || daytimeTimerId !== null || homeSkyTimePreference.mode !== 'realtime') return
+      const delayMs = Math.max(1000, 60_000 - (Date.now() % 60_000) + 50)
+      daytimeTimerId = window.setTimeout(() => {
+        daytimeTimerId = null
+        if (!active || document.hidden) return
+        const now = new Date()
+        if (getMinuteStamp(now) !== lastSkyMinute) drawSky(now)
+        start()
+      }, delayMs)
+    }
     const syncDimensions = () => {
       const nextWidth = Math.max(1, Math.floor(card.clientWidth))
       const nextHeight = Math.max(1, Math.floor(card.clientHeight))
@@ -219,24 +249,44 @@ export default function HomeDashboardView() {
       starCanvas.width = width
       starCanvas.height = height
       drawSky(new Date())
+      drawStarField(starContext, width, height, starField, palette.starOpacity, performance.now())
     }
     const drawFrame = (timestamp: number) => {
-      if (!active) return
+      rafId = null
+      if (!active || document.hidden) return
       const now = new Date()
       if (homeSkyTimePreference.mode === 'realtime' && getMinuteStamp(now) !== lastSkyMinute) drawSky(now)
+      if (palette.starOpacity <= 0.01) {
+        drawStarField(starContext, width, height, starField, 0, timestamp)
+        scheduleDaytimeCheck()
+        return
+      }
       drawStarField(starContext, width, height, starField, palette.starOpacity, timestamp)
-      rafId = window.requestAnimationFrame(drawFrame)
+      scheduleNextFrame()
     }
     const start = () => {
+      if (!active || document.hidden) return
       if (reduceMotion) {
         drawStarField(starContext, width, height, starField, palette.starOpacity, 0)
-      } else if (rafId === null) {
+        if (palette.starOpacity <= 0.01) scheduleDaytimeCheck()
+        return
+      }
+      if (palette.starOpacity <= 0.01) {
+        drawStarField(starContext, width, height, starField, 0, 0)
+        if (frameTimerId !== null) {
+          window.clearTimeout(frameTimerId)
+          frameTimerId = null
+        }
+        scheduleDaytimeCheck()
+        return
+      }
+      if (daytimeTimerId !== null) {
+        window.clearTimeout(daytimeTimerId)
+        daytimeTimerId = null
+      }
+      if (rafId === null && frameTimerId === null) {
         rafId = window.requestAnimationFrame(drawFrame)
       }
-    }
-    const stop = () => {
-      if (rafId !== null) window.cancelAnimationFrame(rafId)
-      rafId = null
     }
     const handleVisibility = () => {
       if (document.hidden) return stop()

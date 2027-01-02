@@ -137,7 +137,8 @@ interface SidebarDropOverlayLabel {
 }
 
 export default function Sidebar() {
-  const { activeView, setActiveView } = useUIStore()
+  const activeView = useUIStore((s) => s.activeView)
+  const setActiveView = useUIStore((s) => s.setActiveView)
   const uiScalePercent = useUIStore((s) => s.uiScalePercent)
   const trackDrag = useUIStore((s) => s.trackDrag)
   const sidebarPlaylistCreateRequest = useUIStore((s) => s.sidebarPlaylistCreateRequest)

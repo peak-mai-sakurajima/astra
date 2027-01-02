@@ -1,7 +1,11 @@
 import { audioEngine } from '../AudioEngine'
 import { waveform as nativeWaveform, type WaveformNativeAnalyzer } from '../native/index'
 import { resolveColorToRgb } from '../../utils/color'
-import { defaultVisualizerSessionSource, type VisualizerSessionSource } from './dataSource'
+import {
+  defaultVisualizerSessionSource,
+  shouldAnimateVisualizerSession,
+  type VisualizerSessionSource,
+} from './dataSource'
 import { FrameScheduler } from './frameScheduler'
 import { VisualizerFrameLoop } from './visualizerFrameLoop'
 import {
@@ -105,6 +109,7 @@ export class Waveform {
   private rightBandHighAcc: Float32Array = new Float32Array(0)
   private multibandScratch: MultibandChunk = createMultibandChunk(0)
   private unsubscribeSessionChange: (() => void) | null = null
+  private unsubscribeAnimationChange: (() => void) | null = null
 
   constructor(canvas: HTMLCanvasElement, options: WaveformOptions = {}) {
     this.canvas = canvas
@@ -126,7 +131,7 @@ export class Waveform {
     this.nativeAnalyzer = nativeAnalyzer === undefined ? nativeWaveform : nativeAnalyzer
     this.frameLoop = new VisualizerFrameLoop({
       frameScheduler,
-      shouldRun: () => this.dataSource.isPlaying(),
+      shouldRun: () => shouldAnimateVisualizerSession(this.dataSource),
       onFrame: this.drawFrame,
     })
 
@@ -151,9 +156,16 @@ export class Waveform {
     if (this.unsubscribeSessionChange) {
       this.unsubscribeSessionChange()
     }
+    if (this.unsubscribeAnimationChange) {
+      this.unsubscribeAnimationChange()
+      this.unsubscribeAnimationChange = null
+    }
     this.unsubscribeSessionChange = this.dataSource.subscribeToSessionChanges(() => {
       this.resetDisplay()
     })
+    this.unsubscribeAnimationChange = this.dataSource.subscribeToAnimationChanges?.(() => {
+      this.frameLoop.invalidate()
+    }) ?? null
   }
 
   private resetDisplay(): void {
@@ -754,6 +766,10 @@ export class Waveform {
     if (this.unsubscribeSessionChange) {
       this.unsubscribeSessionChange()
       this.unsubscribeSessionChange = null
+    }
+    if (this.unsubscribeAnimationChange) {
+      this.unsubscribeAnimationChange()
+      this.unsubscribeAnimationChange = null
     }
   }
 }

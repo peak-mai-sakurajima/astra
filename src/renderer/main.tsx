@@ -7,12 +7,16 @@ import '@fontsource/inter/700.css'
 import '@fontsource/jetbrains-mono/400.css'
 import '@fontsource/jetbrains-mono/500.css'
 import './styles/globals.css'
+import './styles/glide.css'
 import './vendor/braccato/braccato.css'
 import './styles/lyrics-surface-animation.css'
+import GlideCursorRuntime from './components/cursor/GlideCursorRuntime'
 
 const windowMode = new URLSearchParams(window.location.search).get('window')
 document.documentElement.dataset.windowMode = windowMode ?? 'main'
 document.body.dataset.windowMode = windowMode ?? 'main'
+
+const enableGlideCursor = windowMode !== 'notch' && windowMode !== 'jamewi'
 
 const RootComponent = windowMode === 'mini'
   ? React.lazy(() => import('./components/mini/MiniPlayerApp'))
@@ -29,5 +33,6 @@ const RootComponent = windowMode === 'mini'
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     <React.Suspense fallback={null}><RootComponent /></React.Suspense>
+    {enableGlideCursor && <GlideCursorRuntime />}
   </React.StrictMode>
 )
